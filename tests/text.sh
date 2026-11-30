@@ -110,6 +110,23 @@ check "…gone when the text is complete" '[[ "$(rf_snap "@same|refresh")" != *$
 print -r -- $'| | |\n|---|---|\n| Took office | 2022 |\n| Term | 5 years |' > $md
 check "a table whose header is blank has no header row" '[[ "$(rf_snap "|text=$md")" == *"| [table] Took office | 2022⏎Term | 5 years"* ]]'
 
+# copy buttons ("⧉ x,y" in the snapshot, top to bottom) and pictures
+nl=$'\n'; pb() { RF_PASTEBOARD=rayfast-test-$$ $RF_BIN --run snippets pb-get; }
+print 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' | base64 -d > $RF_T/dot.png
+sips -z 900 1800 $RF_T/dot.png --out $RF_T/big.png >/dev/null 2>&1
+print -r -- "::: bubble${nl}what I *asked*${nl}:::${nl}${nl}Run this:${nl}${nl}\`\`\`sh${nl}du -sh ~/*  |  sort -rh${nl}\`\`\`${nl}${nl}![a picture]($RF_T/big.png)${nl}${nl}![gone]($RF_T/none.png)${nl}${nl}![remote](https://example.com/a.png)${nl}${nl}::: copy${nl}whole-answer${nl}:::" > $md
+s=$(rf_snap "|text=$md"); pts=(${${(M)${(f)s}:#⧉ *}#⧉ })
+check "a picture on this Mac is shown, scaled to fit" '[[ $s == *"| [image] big.png 420x210"* ]]'
+check "one that is not there says so; one on the web stays a link, not fetched" '[[ $s == *"| [image] none.png (missing)"* && $s == *"| [p] !remote <https://example.com/a.png>"* ]]'
+check "a bubble, a code block, a picture and a copy block each have a button" '[[ $#pts == 4 && $s == *"| [copy] whole-answer"* ]]'
+rf_snap "@same|click=$pts[1]" >/dev/null
+check "the bubble's copies what was said" '[[ "$(pb)" == "what I asked" ]]'
+rf_snap "@same|click=$pts[2]" >/dev/null
+check "the code block's copies the code, verbatim" '[[ "$(pb)" == "du -sh ~/*  |  sort -rh" ]]'
+rf_snap "@same|click=$pts[4]" >/dev/null
+check "a copy block hands its id to the view" '[[ "$(pb)" == "action whole-answer" ]]'
+check "a click on the picture opens the file" '[[ "$(rf_snap "@same|click=$((${pts[3]%,*} - 200)),$((${pts[3]#*,} + 60))")" == *"${nl}@ "*/big.png* ]]'
+
 print '```\nstill arriving' > $md
 check "a fence with no end yet is already code" '[[ "$(rf_snap "|text=$md")" == *"| [code] still arriving"* ]]'
 rf_stop

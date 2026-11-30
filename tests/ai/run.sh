@@ -5,8 +5,12 @@ cd ${0:A:h:h:h}
 source tests/mod.sh
 bad=0; check() { if eval "$2"; then print "ok   $1"; else print "FAIL $1"; bad=1; [[ -n $AI_TEST_DEBUG ]] && { print -r -- "$s" | sed 's/^/     /'; for f in $T/*.log(N); do print "     -- $f:t (last call)"; last ${f:t:r} | sed 's/^/     /'; done; }; fi }   # AI_TEST_DEBUG=1: the screen and the last calls behind a failure
 rf_dirs; T=${RF_T:A}; mkdir -p $T/bin   # :A, the real path: what a harness reports as its folder
-export RF_AI_PATH=$T/bin:/usr/bin:/bin T
+export RF_AI_PATH=$T/bin:/usr/bin:/bin T CODEX_HOME=$T/codex-home RF_NOOPEN=1
+nl=$'\n'
 pb() { RF_PASTEBOARD=rayfast-test-$$ $RF_BIN --run snippets pb-get; }
+pbfile() { osascript -l JavaScript -e "ObjC.import('AppKit'); ObjC.unwrap(\$.NSPasteboard.pasteboardWithName('rayfast-test-$$').stringForType('public.file-url'))"; }   # the file on the clipboard, as a URL
+print 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' | base64 -d > $T/dot.png
+sips -z 60 120 $T/dot.png --out $T/pic.png >/dev/null 2>&1   # a 120 x 60 picture for the stand-in codex to "generate"
 restart() { [[ -n $RF_PID ]] && { kill $RF_PID; wait $RF_PID 2>/dev/null; }; print -r -- "$1" > $T/cfg/config; rf_start; }   # same folders: what is on disk stays
 settled() { for i in {1..${2:-80}}; do s=$(rf_snap "@same"); [[ $s == *"New Chat"* ]] && return 0; sleep 0.1; done; return 1; }   # no run in flight
 ask() { rf_snap "@same|q=$1|enter" >/dev/null; settled; }
@@ -30,7 +34,13 @@ if [[ -e $T/narrate ]]; then
     sleep 1.2; print -r -- "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_a\",\"type\":\"agent_message\",\"text\":\"Checking the **latest** figures.\\nThen I will answer.\"}}"
     sleep 1; print -r -- "{\"type\":\"item.started\",\"item\":{\"id\":\"item_b\",\"type\":\"web_search\"}}"; sleep 1
 fi
-print -r -- "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"agent_message\",\"text\":\"Answer **$n** from codex.\"}}"
+if [[ -e $T/image ]]; then   # its image tool: a word, a file in its own folder, and an empty last message
+    print -r -- "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_a\",\"type\":\"agent_message\",\"text\":\"Drawing it.\"}}"
+    mkdir -p $CODEX_HOME/generated_images/thread-1; cp $T/pic.png $CODEX_HOME/generated_images/thread-1/pic.png
+    print -r -- "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"agent_message\",\"text\":\"\"}}"
+else
+    print -r -- "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"agent_message\",\"text\":\"Answer **$n** from codex.\"}}"
+fi
 print -r -- "{\"type\":\"turn.completed\",\"usage\":{}}"'
 fake claude '
 in=$(cat); print -r -- "stdin: $in" >> $T/claude.log
@@ -111,6 +121,22 @@ check "…and is not part of what is copied" '[[ "$(pb)" == "Answer **"<->"** fr
 ask "and after that"
 check "…or of the conversation sent back" '[[ "$(last codex)" != *"Checking the latest"* ]]'
 rm $T/narrate
+
+# copy buttons (the snapshot lists them as "⧉ x,y", top to bottom) and pictures
+pts=(${${(M)${(f)s}:#⧉ *}#⧉ })
+check "the answer has a copy button under it, the question one beside it" '[[ $s == *"| [bubble] and after that${nl}"*"| [p] Answer "<->" from codex.${nl}| [copy] "<->"${nl}"* && $#pts -ge 2 ]]'
+rf_snap "@same|click=$pts[-1]" >/dev/null
+check "the one under an answer copies that answer, as Markdown" '[[ "$(pb)" == "Answer **"<->"** from codex." ]]'
+rf_snap "@same|click=$pts[-2]" >/dev/null
+check "the one beside a question copies the question" '[[ "$(pb)" == "and after that" ]]'
+touch $T/image; ask "draw a cat"; rm $T/image
+check "a picture codex made is shown under what it said about it" '[[ $s == *"| [bubble] draw a cat${nl}| [p] Drawing it.${nl}| [image] pic.png 120x60${nl}| [copy] "* ]]'
+pts=(${${(M)${(f)s}:#⧉ *}#⧉ }); ix=${pts[-2]%,*}; iy=${pts[-2]#*,}
+rf_snap "@same|click=$pts[-2]" >/dev/null
+check "its copy button puts the file on the clipboard" '[[ "$(pbfile)" == file://*/codex-home/generated_images/thread-1/pic.png ]]'
+check "a click on the picture opens it" '[[ "$(rf_snap "@same|click=$((ix - 70)),$((iy + 20))")" == *"${nl}@ "*/generated_images/thread-1/pic.png* ]]'
+ask "and now in words"
+check "the picture is not sent back with the conversation, and is not the next answer's" '[[ "$(last codex)" != *"pic.png"* && $s == *"| [bubble] and now in words${nl}| [p] Answer "<->" from codex.${nl}| [copy]"* ]]'
 
 # what is on disk is the conversation: another process (as after the respawn) shows it, and another harness can carry it on
 restart "ai.harness = gemini"

@@ -3,11 +3,15 @@
 // drawing, and only the blocks in view are drawn. Nothing here runs until a view asks for text.
 #import "rf.h"
 #import <CoreText/CoreText.h>
+#import <ImageIO/ImageIO.h>
 
-enum { B_PARA, B_HEAD, B_CODE, B_ITEM, B_QUOTE, B_RULE, B_TABLE, B_DIV };
+enum { B_PARA, B_HEAD, B_CODE, B_ITEM, B_QUOTE, B_RULE, B_TABLE, B_DIV, B_IMAGE };
 // "::: name" … ":::" (a fenced div, as in pandoc) is how a view says more than Markdown can: bubble = something the
 // reader said (right-aligned, on a tinted pill), center = a note in the middle of an empty view, dim = an aside.
+// "::: copy" with an id inside is a copy button for something only the view can name (a whole answer): a click hands
+// the id to View->action. Code blocks, bubbles and images carry a copy button of their own.
 static BOOL isBubble(NSString *cls) { return [cls isEqual:@"bubble"]; }
+static BOOL isCopy(NSString *cls) { return [cls isEqual:@"copy"]; }
 enum { S_BOLD = 1, S_ITAL = 2, S_CODE = 4, S_LINK = 8, S_STRIKE = 16 };
 static NSString *const RFLink = @"rfLink";   // the URL under a link's text (NSLinkAttributeName would restyle it)
 static const CGFloat PADX = 24, PADY = 14, BODY = 14;
@@ -17,6 +21,8 @@ static const CGFloat PADX = 24, PADY = 14, BODY = 14;
     NSAttributedString *str, *mark;
     NSArray<NSArray<NSAttributedString *> *> *cells; NSArray<NSNumber *> *colW, *rowH;
     CGFloat x, w, h, gap;                       // text origin and width inside the pane, laid-out height, space above
+    id img;                                     // B_IMAGE: the picture, already at the size it is shown (a CGImageRef)
+    double flash;                               // its copy button shows a tick until then (CFAbsoluteTime)
 }
 @end
 @implementation TBlock
@@ -137,7 +143,43 @@ static BOOL isRule(NSString *t) {
 static BOOL isFence(NSString *t) { return [t hasPrefix:@"```"] || [t hasPrefix:@"~~~"]; }
 static NSString *divClass(NSString *t) {   // "::: bubble" → "bubble"; nil for anything else (a lone ":::" ends one)
     NSString *c = [t hasPrefix:@":::"] ? trim([t substringFromIndex:3]) : nil;
-    return [@[@"bubble", @"center", @"dim"] containsObject:c ?: @""] ? c : nil;
+    return [@[@"bubble", @"center", @"dim", @"copy"] containsObject:c ?: @""] ? c : nil;
+}
+// "![alt](/path/to/picture.png)" alone on a line, the file on this Mac: shown as the picture. (Anything else written
+// that way, a web address included, stays a link: nothing is fetched.)
+static NSString *imagePath(NSString *t) {
+    if (![t hasPrefix:@"!["] || ![t hasSuffix:@")"]) return nil;
+    NSRange mid = [t rangeOfString:@"]("];
+    if (mid.location == NSNotFound) return nil;
+    NSString *p = trim([t substringWithRange:NSMakeRange(NSMaxRange(mid), t.length - NSMaxRange(mid) - 1)]);
+    if ([p hasPrefix:@"file://"]) p = [NSURL URLWithString:p].path;
+    p = p.stringByExpandingTildeInPath;
+    if (![p hasPrefix:@"/"] || ![@[@"png", @"jpg", @"jpeg", @"gif", @"webp", @"heic", @"tiff", @"bmp"] containsObject:p.pathExtension.lowercaseString]) return nil;
+    return p;
+}
+// A picture at the size it is shown (at most 420 x 280 pt, twice that in pixels), decoded once per file and kept until
+// the respawn: ~1.5 MB each, where the file's own pixels would be several times that.
+static id thumb(NSString *path, NSSize *size) {
+    static NSMutableDictionary *cache; if (!cache) cache = [NSMutableDictionary dictionary];
+    NSString *key = [NSString stringWithFormat:@"%@:%ld", path, (long)mtimeOf(path)];
+    NSArray *hit = cache[key];
+    if (!hit) {
+        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
+        NSDictionary *props = src ? CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL)) : nil;
+        CGFloat pw = [props[(id)kCGImagePropertyPixelWidth] doubleValue], ph = [props[(id)kCGImagePropertyPixelHeight] doubleValue];
+        if ([props[(id)kCGImagePropertyOrientation] intValue] >= 5) { CGFloat t = pw; pw = ph; ph = t; }   // stored on its side
+        if (pw > 0 && ph > 0) {
+            CGFloat k = MIN(1, MIN(420 / pw, 280 / ph)); NSSize z = NSMakeSize(round(pw * k), round(ph * k));
+            CGImageRef im = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)@{
+                (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+                (id)kCGImageSourceThumbnailMaxPixelSize: @(MAX(z.width, z.height) * 2)});
+            if (im) hit = cache[key] = @[CFBridgingRelease(im), [NSValue valueWithSize:z]];
+        }
+        if (src) CFRelease(src);
+    }
+    if (!hit) return nil;
+    *size = [hit[1] sizeValue];
+    return hit[0];
 }
 static int headLevel(NSString *t) {
     NSUInteger h = 0; while (h < t.length && h < 7 && [t characterAtIndex:h] == '#') h++;
@@ -180,7 +222,7 @@ static BOOL isTableSep(NSString *t) {
 }
 static BOOL startsBlock(NSArray<NSString *> *L, NSUInteger i) {
     NSString *t = trim(L[i]);
-    return isFence(t) || divClass(t) || headLevel(t) || isRule(t) || [t hasPrefix:@">"] || itemStart(L[i], NULL, NULL, NULL) ||
+    return isFence(t) || divClass(t) || imagePath(t) || headLevel(t) || isRule(t) || [t hasPrefix:@">"] || itemStart(L[i], NULL, NULL, NULL) ||
            ([t rangeOfString:@"|"].location != NSNotFound && i + 1 < L.count && isTableSep(trim(L[i + 1])));
 }
 static TBlock *mk(int kind, int level, NSString *src, NSString *marker) {
@@ -214,6 +256,7 @@ static NSArray<TBlock *> *parse(NSString *md) {
             [out addObject:mk(B_DIV, 0, [body componentsJoinedByString:@"\n"], cls)];
             continue;
         }
+        if (imagePath(t)) { [out addObject:mk(B_IMAGE, 0, imagePath(t), nil)]; i++; continue; }
         int h = headLevel(t);
         if (h) {
             NSString *s = trim([t substringFromIndex:h]);
@@ -265,7 +308,7 @@ static void layout(TBlock *b, CGFloat width) {
         b->str = [[NSAttributedString alloc] initWithString:b->src attributes:@{
             NSFontAttributeName: [NSFont monospacedSystemFontOfSize:12.5 weight:NSFontWeightRegular], NSForegroundColorAttributeName: ink,
             NSParagraphStyleAttributeName: para(NSLineBreakByCharWrapping)}];
-        b->x = PADX + 12; b->w = avail - 24;
+        b->x = PADX + 12; b->w = avail - 24 - 26;   // the copy button has the top right corner
         b->h = MAX(heightOf(b->str, b->w), 16) + 20; break;
     }
     case B_ITEM: {
@@ -280,7 +323,15 @@ static void layout(TBlock *b, CGFloat width) {
         b->x = PADX + 14; b->w = avail - 14;
         b->h = heightOf(b->str, b->w); break;
     case B_RULE: b->h = 1; break;
+    case B_IMAGE: {
+        NSSize z;
+        b->img = thumb(b->src, &z);
+        if (b->img) { b->w = z.width; b->h = z.height; }
+        else { b->str = rich([NSString stringWithFormat:@"The picture is no longer there: %@", b->src.lastPathComponent], BODY, NSFontWeightRegular, dim, 0); b->h = heightOf(b->str, b->w); }
+        break;
+    }
     case B_DIV:
+        if (isCopy(b->marker)) { b->h = 18; break; }
         if (isBubble(b->marker)) {   // as wide as its text, up to three quarters of the pane, against the right edge
             b->str = rich(b->src, BODY, NSFontWeightRegular, ink, 0);
             CGFloat maxw = floor(avail * 0.76) - 28;
@@ -348,6 +399,7 @@ static void layout(TBlock *b, CGFloat width) {
         else layout(b, w);
         BOOL bubble = b->kind == B_DIV && isBubble(b->marker);
         b->gap = !prev ? (b->kind == B_DIV && [b->marker isEqual:@"center"] ? 104 : 0) : bubble ? 26
+               : b->kind == B_DIV && isCopy(b->marker) ? 9
                : prev->kind == B_DIV && isBubble(prev->marker) ? 16 : b->kind == B_HEAD ? 18 : (b->kind == B_ITEM && prev->kind == B_ITEM) ? 5 : 11;
         h += b->gap;
         if (bubble) d->_anchor = h - 2 * PADY;   // scrolled here, the bubble sits where the view's first block would (h runs PADY ahead of its top)
@@ -358,15 +410,47 @@ static void layout(TBlock *b, CGFloat width) {
     d->_height = h;
     return d;
 }
+// Where a block's copy button is (a 14 pt glyph; y is the block's top), or NSZeroRect when it has none.
+static NSRect copyRect(TBlock *b, CGFloat y, CGFloat width) {
+    if (b->kind == B_CODE) return NSMakeRect(width - PADX - 12 - 14, y + 10, 14, 14);
+    if (b->kind == B_IMAGE && b->img) return NSMakeRect(b->x + b->w + 12, y + 4, 14, 14);
+    if (b->kind == B_DIV && isBubble(b->marker)) return NSMakeRect(b->x - 14 - 12 - 14, y + round((b->h - 14) / 2), 14, 14);
+    if (b->kind == B_DIV && isCopy(b->marker)) return NSMakeRect(PADX + 1, y + 2, 14, 14);
+    return NSZeroRect;
+}
+static void drawCopy(NSRect r, BOOL done) {   // two overlapping sheets, or a tick once it has been pressed
+    NSBezierPath *p = [NSBezierPath bezierPath]; p.lineWidth = 1.3; p.lineCapStyle = NSLineCapStyleRound; p.lineJoinStyle = NSLineJoinStyleRound;
+    CGFloat x = r.origin.x, y = r.origin.y;
+    if (done) {
+        [p moveToPoint:NSMakePoint(x + 2.5, y + 7.5)]; [p lineToPoint:NSMakePoint(x + 5.8, y + 10.8)]; [p lineToPoint:NSMakePoint(x + 11.8, y + 3.6)];
+        p.lineWidth = 1.6; [NSColor.labelColor setStroke]; [p stroke];
+        return;
+    }
+    [p appendBezierPathWithRoundedRect:NSMakeRect(x + 4.5, y + 4.5, 8.5, 8.5) xRadius:2 yRadius:2];
+    [p moveToPoint:NSMakePoint(x + 2.5, y + 9.5)];   // the sheet behind: the part of it that shows
+    [p appendBezierPathWithArcFromPoint:NSMakePoint(x + 1, y + 9.5) toPoint:NSMakePoint(x + 1, y + 8) radius:1.5];
+    [p lineToPoint:NSMakePoint(x + 1, y + 2.5)];
+    [p appendBezierPathWithArcFromPoint:NSMakePoint(x + 1, y + 1) toPoint:NSMakePoint(x + 2.5, y + 1) radius:1.5];
+    [p lineToPoint:NSMakePoint(x + 8, y + 1)];
+    [p appendBezierPathWithArcFromPoint:NSMakePoint(x + 9.5, y + 1) toPoint:NSMakePoint(x + 9.5, y + 2.5) radius:1.5];
+    [[NSColor.labelColor colorWithAlphaComponent:0.42] setStroke]; [p stroke];
+}
 - (void)drawAt:(CGFloat)off height:(CGFloat)vh {
     CGFloat y = PADY - off;
     NSColor *ink = NSColor.labelColor;
+    double now = CFAbsoluteTimeGetCurrent();
     for (TBlock *b in blocks) {
         y += b->gap;
         if (y > vh) break;
         if (y + b->h < 0) { y += b->h; continue; }
         NSStringDrawingOptions o = NSStringDrawingUsesLineFragmentOrigin;
+        NSRect cr = copyRect(b, y, width);
+        if (cr.size.width) drawCopy(cr, now < b->flash);
         switch (b->kind) {
+        case B_IMAGE:   // the picture itself is a colour layer ui.m places over this spot (-imagesAt:height:)
+            if (!b->img) [b->str drawWithRect:NSMakeRect(b->x, y, b->w, b->h) options:o];
+            else { [[ink colorWithAlphaComponent:0.05] setFill]; [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(b->x, y, b->w, b->h) xRadius:8 yRadius:8] fill]; }
+            break;
         case B_CODE:
             [[ink colorWithAlphaComponent:0.06] setFill];
             [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(PADX, y, width - 2 * PADX, b->h) xRadius:8 yRadius:8] fill];
@@ -382,6 +466,7 @@ static void layout(TBlock *b, CGFloat width) {
             [b->str drawWithRect:NSMakeRect(b->x, y, b->w, b->h) options:o];
             break;
         case B_DIV:
+            if (isCopy(b->marker)) break;
             if (isBubble(b->marker)) {
                 [[ink colorWithAlphaComponent:0.09] setFill];
                 [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(b->x - 14, y, b->w + 28, b->h) xRadius:15 yRadius:15] fill];
@@ -412,6 +497,44 @@ static void layout(TBlock *b, CGFloat width) {
         y += b->h;
     }
 }
+- (NSArray *)imagesAt:(CGFloat)off height:(CGFloat)vh {
+    NSMutableArray *out = [NSMutableArray array];
+    CGFloat y = PADY - off;
+    for (TBlock *b in blocks) {
+        y += b->gap;
+        if (b->img && y < vh && y + b->h > 0) [out addObject:@[b->img, [NSValue valueWithRect:NSMakeRect(b->x, y, b->w, b->h)]]];
+        y += b->h;
+    }
+    return out;
+}
+- (NSArray<NSValue *> *)copyPoints {   // the middle of every copy button, top to bottom (snapshots name them, tests click them)
+    NSMutableArray *out = [NSMutableArray array];
+    CGFloat y = PADY;
+    for (TBlock *b in blocks) {
+        y += b->gap;
+        NSRect cr = copyRect(b, y, width);
+        if (cr.size.width) [out addObject:[NSValue valueWithPoint:NSMakePoint(NSMidX(cr), NSMidY(cr))]];
+        y += b->h;
+    }
+    return out;
+}
+- (NSDictionary *)hitAt:(NSPoint)p {
+    CGFloat y = PADY;
+    for (TBlock *b in blocks) {
+        y += b->gap;
+        NSRect cr = copyRect(b, y, width);
+        if (cr.size.width && NSPointInRect(p, NSInsetRect(cr, -8, -8))) {   // a finger-sized target around the glyph
+            b->flash = CFAbsoluteTimeGetCurrent() + 1.2;
+            if (b->kind == B_IMAGE) return @{@"copyfile": b->src};
+            if (b->kind == B_DIV && isCopy(b->marker)) return @{@"action": b->src};
+            return @{@"copy": b->kind == B_CODE ? b->src : b->str.string};
+        }
+        if (b->img && NSPointInRect(p, NSMakeRect(b->x, y, b->w, b->h))) return @{@"open": b->src};
+        y += b->h;
+    }
+    NSString *url = [self linkAt:p];
+    return url ? @{@"url": url} : nil;
+}
 // The link under a point of the pane (same coordinates as drawAt: with off added back), or nil. The line breaks come from
 // Core Text here and from string drawing on screen; both wrap the same attributed string at the same width.
 - (NSString *)linkAt:(NSPoint)p {
@@ -419,7 +542,7 @@ static void layout(TBlock *b, CGFloat width) {
     for (TBlock *b in blocks) {
         y += b->gap;
         if (p.y < y) return nil;
-        if (p.y >= y + b->h || !b->str || b->kind == B_CODE || (b->kind == B_DIV && isBubble(b->marker))) { y += b->h; continue; }
+        if (p.y >= y + b->h || !b->str || b->kind == B_CODE || b->kind == B_IMAGE || (b->kind == B_DIV && isBubble(b->marker))) { y += b->h; continue; }
         if (p.x < b->x || p.x > b->x + b->w) return nil;
         CTFramesetterRef fs = CTFramesetterCreateWithAttributedString((__bridge CFAttributedStringRef)b->str);
         CGPathRef path = CGPathCreateWithRect(CGRectMake(0, 0, b->w, 1e6), NULL);
@@ -467,7 +590,8 @@ static void layout(TBlock *b, CGFloat width) {
         case B_ITEM: [out appendFormat:@"[li%@] %@ %@\n", b->level ? [NSString stringWithFormat:@"%d", b->level] : @"", b->marker, flat(b->str)]; break;
         case B_QUOTE: [out appendFormat:@"[quote] %@\n", flat(b->str)]; break;
         case B_RULE: [out appendString:@"[hr]\n"]; break;
-        case B_DIV: [out appendFormat:@"[%@] %@\n", b->marker, flat(b->str)]; break;
+        case B_DIV: [out appendFormat:@"[%@] %@\n", b->marker, isCopy(b->marker) ? b->src : flat(b->str)]; break;
+        case B_IMAGE: [out appendFormat:b->img ? @"[image] %@ %dx%d\n" : @"[image] %@ (missing)\n", b->src.lastPathComponent, (int)b->w, (int)b->h]; break;
         case B_TABLE: {
             NSMutableArray *rows = [NSMutableArray array];
             for (NSArray *row in b->cells) { NSMutableArray *cs = [NSMutableArray array]; for (NSAttributedString *c in row) [cs addObject:flat(c)]; [rows addObject:[cs componentsJoinedByString:@" | "]]; }

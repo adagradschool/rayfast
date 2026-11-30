@@ -122,7 +122,8 @@ config), and `<module>.<name> = value` config lines are that module's settings. 
 
 **Text views.** A module's view can show text in place of rows: Markdown (headings, emphasis, code, lists, quotes,
 tables, links), wrapped and scrollable, with `↩` handed to the module, a spinner while more is coming (a layer the
-render server turns, so nothing repaints) and its own keys in the footer. `text.m` lays it out block by block and
+render server turns, so nothing repaints) and its own keys in the footer. Code blocks, bubbles and pictures (local
+files, in colour layers of their own) carry copy buttons. `text.m` lays it out block by block and
 paints the blocks in view into the same grayscale surface as everything else, so there is no `NSTextView` and no
 TextKit; with a page of text on screen the window is at ~13 MiB. Ask AI is built on it.
 

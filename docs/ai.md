@@ -16,7 +16,11 @@ the top of the empty launcher.
 | `⌘N` | new chat |
 | `esc` | stop the answer that is arriving; otherwise leave the chat |
 | `↑` `↓`, page keys, `⌘↑` `⌘↓`, wheel | scroll |
-| click | open a link (web and mail links only) |
+| click | open a link (web and mail links only) or a picture; on a copy button, copy |
+
+Copy buttons: one beside each of your questions (to ask the same thing somewhere else), one in the corner of every
+code block (the code alone), one under each answer (all of it, as Markdown) and one beside a picture (the file). The
+button shows a tick when it has copied.
 
 Your question sits at the top of the view as a bubble and the answer fills in under it, as Markdown: headings, lists,
 tables, code. While it is on its way a spinner turns where it will appear, with what the harness is doing beside it
@@ -64,6 +68,15 @@ non-zero exit is a failure, and its stderr is shown.
 ai.command = llm -m gpt-5-mini
 ai.command = ollama run llama3
 ```
+
+### Pictures
+
+Ask `codex` for an image and it uses its own image tool. Nothing about that is in what it prints: the file lands in
+`~/.codex/generated_images/<session>/`, so rayfast looks there when the turn ends and shows what was made during it
+under the answer (about 40 s for one picture). The picture is shown from that folder, not copied; a click opens it,
+and its copy button puts the file on the clipboard. An answer from any harness that has
+`![…](/path/to/picture.png)` on a line of its own shows that file the same way. Pictures on the web are not
+fetched: they stay links.
 
 ### Follow-ups
 

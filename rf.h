@@ -78,6 +78,10 @@ Cmd *mkCmd(NSString *cid, NSString *title, NSString *sub, NSString *glyph, void 
     void (^submit)(NSString *q, BOOL alt);  // ↩ (or ⌘↩ with alt = YES) on the trimmed query; uiSetQuery(@"") to clear it
     NSString *verb, *altVerb;               // footer labels for ↩ and ⌘↩ (no label: no such action shown)
     NSDictionary<NSString *, void (^)(void)> *keys;   // more shortcuts, by combo ("cmd+n", "escape"): checked before the launcher's own keys
+    // Copy buttons: every code block, bubble and picture has one (a click copies it). "::: copy" with an id inside is one
+    // for something only the view can name, a whole answer say: a click hands the id to `action`.
+    // "![alt](/path/picture.png)" alone on a line shows a picture from this Mac (a click opens it).
+    void (^action)(NSString *id);
     NSArray<NSArray<NSString *> *> *more;   // which of those to show in the footer, after ↩ and ⌘↩: @[@[@"⌘N", @"New Chat"], …]
     BOOL busy;                              // more text is on its way: a spinner turns under the last block, where it will appear
     NSString *busyNote;                     // optional, beside the spinner: what is happening ("Searching the web")
@@ -115,6 +119,10 @@ int uiCli(int argc, const char **argv);
 @property (readonly) CGFloat height;
 @property (readonly) CGFloat anchor;               // where to scroll to put the last "::: bubble" at the top, or -1 without one
 - (void)drawAt:(CGFloat)off height:(CGFloat)vh;   // into the current flipped context: the part from off to off + vh
+- (NSDictionary *)hitAt:(NSPoint)p;                // what a click at a point of the document means: @{@"url": …} a link, @{@"copy": text}
+                                                   // or @{@"copyfile": path} a copy button, @{@"action": id} a "::: copy" one, @{@"open": path} a picture
+- (NSArray<NSValue *> *)copyPoints;                // the middle of each copy button, in document coordinates
 - (NSString *)linkAt:(NSPoint)p;                   // the URL under a point of the document, or nil
+- (NSArray *)imagesAt:(CGFloat)off height:(CGFloat)vh;   // the pictures in view: @[CGImage, NSValue rect in the view], for ui.m's colour layers
 - (NSString *)plain;                               // one line per block, for snapshots
 @end

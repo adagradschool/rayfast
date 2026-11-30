@@ -124,10 +124,15 @@ static NSString *buildText(void) {
         NSString *who = kind == H_CUSTOM ? @"your `ai.command`" : [NSString stringWithFormat:@"`%@`, running on this Mac", name];
         [o appendFormat:@"::: center\n**Ask anything**, then ask what follows from it.\nAnswers come from %@.\n`ai.harness` in the config (⌘,) picks another.\n:::\n", who];
     }
+    int n = 0;
     for (NSDictionary *t in gTurns) {
         [o appendFormat:@"::: bubble\n%@\n:::\n\n", escaped(t[@"q"])];
         appendNotes(o, t[@"notes"]);
         if ([t[@"a"] length]) [o appendFormat:@"%@\n\n", t[@"a"]];
+        for (NSString *p in [t[@"images"] isKindOfClass:NSArray.class] ? t[@"images"] : @[])   // pictures the harness made for this answer
+            if ([p isKindOfClass:NSString.class] && ![p containsString:@"\n"]) [o appendFormat:@"![](%@)\n\n", p];
+        if ([t[@"a"] length]) [o appendFormat:@"::: copy\n%d\n:::\n\n", n];   // a button under the answer that copies all of it
+        n++;
         if (t[@"err"]) [o appendFormat:@"::: dim\n%@\n:::\n\n", escaped(t[@"err"])];
         if ([t[@"detail"] length])   // verbatim, as code: an error message is not Markdown
             [o appendFormat:@"```\n%@\n```\n\n", [t[@"detail"] stringByReplacingOccurrencesOfString:@"```" withString:@"'''"]];
@@ -193,6 +198,7 @@ static BOOL feedLine(AIRun *r, NSString *l) {
         NSDictionary *item = dict(d[@"item"]); NSString *it = str(item[@"type"]);
         if ([type isEqual:@"thread.started"]) r->session = str(d[@"thread_id"]) ?: r->session;
         else if ([type isEqual:@"item.started"] && [it isEqual:@"web_search"]) r->status = @"Searching the web";
+        else if ([type isEqual:@"item.started"] && it && ![it isEqual:@"agent_message"]) r->status = @"Working on it";   // reading a file, using a tool
         else if ([type isEqual:@"item.completed"] && [it isEqual:@"agent_message"]) {
             // its messages come whole, and only the last is the answer: each is shown as it comes, and steps aside for the next
             if (str(item[@"text"]).length) { demote(r); addText(r, str(item[@"text"]), NO); r->status = nil; }
@@ -498,6 +504,26 @@ static void start(AIRun *r, NSString *session) {
         finish(r, -1);
     });
 }
+// codex has an image tool of its own. What it makes is not in its event stream (the turn just ends, often without
+// another word): the files land in $CODEX_HOME/generated_images/<thread id>/, so the ones written during this run are
+// this answer's pictures. They are shown from there, not copied.
+static NSArray *madeImages(AIRun *r) {
+    if (r->kind != H_CODEX || !r->session.length || [r->session containsString:@"/"] || [r->session hasPrefix:@"."]) return @[];
+    const char *ch = getenv("CODEX_HOME");
+    NSString *dir = [[(ch && *ch ? @(ch) : [NSHomeDirectory() stringByAppendingPathComponent:@".codex"]) stringByAppendingPathComponent:@"generated_images"] stringByAppendingPathComponent:r->session];
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSString *f in [[NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil] sortedArrayUsingSelector:@selector(compare:)]) {
+        NSString *p = [dir stringByAppendingPathComponent:f];
+        if (![@[@"png", @"jpg", @"jpeg", @"webp"] containsObject:f.pathExtension.lowercaseString]) continue;
+        NSDate *m = [NSFileManager.defaultManager attributesOfItemAtPath:p error:nil].fileModificationDate;
+        if (!m || m.timeIntervalSinceReferenceDate < r->started) continue;
+        BOOL seen = NO;   // a follow-up shares the thread's folder: an earlier answer's picture is not this one's
+        for (NSDictionary *t in gTurns) if ([t[@"images"] isKindOfClass:NSArray.class] && [t[@"images"] containsObject:p]) seen = YES;
+        if (!seen) [out addObject:p];
+    }
+    [out sortUsingComparator:^(NSString *a, NSString *b) { return [@(mtimeOf(a)) compare:@(mtimeOf(b))]; }];
+    return out.count > 4 ? [out subarrayWithRange:NSMakeRange(out.count - 4, 4)] : out;
+}
 // The answer is in (code 0 and text), or the run failed, was stopped, or said nothing. Called once per attempt: at the
 // harness's own "done" event or at its exit, whichever is first.
 static void finish(AIRun *r, int code) {
@@ -506,6 +532,8 @@ static void finish(AIRun *r, int code) {
     if (gRun != r) return;
     if (r->kind == H_CUSTOM && r->line.length) feed(r, [NSData data]);
     NSString *answer = [r->text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSArray *images = r->stopped ? @[] : madeImages(r);
+    if (images.count && !answer.length) answer = images.count > 1 ? @"Here are the images." : @"Here is the image.";
     BOOL ok = answer.length && !r->stopped && !r->err.length && (r->done || code == 0);
     if (!ok && r->resumed && !r->retried && !r->stopped) {   // the session could not be continued (gone, or refused): once more, the long way
         r->retried = YES; r->session = nil;
@@ -516,6 +544,7 @@ static void finish(AIRun *r, int code) {
     NSMutableDictionary *t = [@{@"q": r->question} mutableCopy];
     if (answer.length) t[@"a"] = answer;
     if (r->notes.count) t[@"notes"] = [r->notes copy];
+    if (images.count) t[@"images"] = images;
     if (!ok) {
         NSString *who = r->kind == H_CUSTOM ? @"ai.command" : @(NAMES[r->kind]);
         NSString *said = tidy(r->err).length ? tidy(r->err) : tidy(r->stray);
@@ -603,6 +632,11 @@ static void openView(NSString *question) {
             return;
         }
         if (ask(q)) { uiSetQuery(@""); uiTextAnchor(); }   // not while one is being answered: the next stays typed
+    };
+    v->action = ^(NSString *n) {   // the copy button under an answer: that answer, as Markdown
+        NSUInteger i = (NSUInteger)n.integerValue;
+        if (i >= gTurns.count || ![gTurns[i][@"a"] length]) return;
+        [rfPasteboard() clearContents]; [rfPasteboard() setString:gTurns[i][@"a"] forType:NSPasteboardTypeString];
     };
     v->closed = ^{ gView = nil; };   // a run carries on without the window: its answer is there on the next open
     gView = v; gDirty = YES;

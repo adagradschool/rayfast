@@ -822,7 +822,7 @@ static NSString *masked(NSString *s) { return gSecure ? [@"" stringByPaddingToLe
     IOSurfaceRef surf[2]; int cur; CGFloat scale; BOOL dirty;
     BOOL prepared; time_t cfgSeen;   // prepared: surface already holds the empty-launcher frame
     BOOL shown;                      // logically visible (tracked explicitly; the hide/show path owns it)
-    CALayer *base, *caret, *logo; NSMutableArray<CALayer *> *iconLayers;
+    CALayer *base, *caret, *logo, *pics; NSMutableArray<CALayer *> *iconLayers;
     NSMutableArray<App *> *apps; NSArray<Item *> *rows; int sel;
     App *recording; BOOL hiding;
     BOOL fileMode, searching; NSString *fileQuery; NSArray<Item *> *fileRows; NSTask *mdTask; int fileGen;   // file search
@@ -844,6 +844,8 @@ static NSString *masked(NSString *s) { return gSecure ? [@"" stringByPaddingToLe
 - (void)scrollText:(CGFloat)dy;
 - (CGFloat)textHeight;
 - (CGFloat)spinnerTop;
+- (void)hide;
+- (void)redraw;
 @end
 static R *gR;
 static int gBusy;   // modules' work in flight (uiBusy): no respawn meanwhile
@@ -1094,7 +1096,27 @@ static void needsRender(void) {
     }
 }
 - (void)clickAt:(NSPoint)p {
-    if (gR->doc) { NSString *u = [gR->doc linkAt:NSMakePoint(p.x, p.y + off)]; if (u) uiOpenURL(u); return; }
+    if (gR->doc) {   // a link, a copy button, or a picture
+        NSDictionary *h = [gR->doc hitAt:NSMakePoint(p.x, p.y + off)];
+        if (h[@"url"]) uiOpenURL(h[@"url"]);
+        else if (h[@"open"]) {
+            if (getenv("RF_NOOPEN")) gR->opened = h[@"open"];
+            else { [gR hide]; [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:h[@"open"]]]; }
+        } else if (h) {
+            if (h[@"copy"]) { [rfPasteboard() clearContents]; [rfPasteboard() setString:h[@"copy"] forType:NSPasteboardTypeString]; }
+            else if (h[@"copyfile"]) {   // the file (for Finder, Mail, a chat) and, when small enough to carry, its pixels too
+                NSString *path = h[@"copyfile"];
+                NSPasteboardItem *it = [NSPasteboardItem new];
+                [it setString:[NSURL fileURLWithPath:path].absoluteString forType:NSPasteboardTypeFileURL];
+                NSData *d = [path.pathExtension.lowercaseString isEqual:@"png"] ? [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil] : nil;
+                if (d && d.length < 20 << 20) [it setData:d forType:NSPasteboardTypePNG];
+                [rfPasteboard() clearContents]; [rfPasteboard() writeObjects:@[it]];
+            } else if (h[@"action"] && gR->view->action) gR->view->action(h[@"action"]);
+            [gR redraw];   // the button shows a tick for a moment
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ if (gR->shown && gR->doc) [gR redraw]; });
+        }
+        return;
+    }
     CGFloat y = 6 - off;
     for (int i = 0; i < (int)gR->rows.count; i++) {
         CGFloat h = rowHeight(gR->rows[i]);
@@ -1272,6 +1294,7 @@ static void scanDir(NSMutableArray *out, NSMutableSet *seen, const char *dir, in
             NSString *f = [p substringFromIndex:5];
             View *v = [View new]; v->placeholder = @"Type…"; v->hint = @"text view"; v->verb = @"Send"; v->altVerb = @"Send Loudly";
             v->more = @[@[@"⌘N", @"Clear"]];
+            v->action = ^(NSString *n) { [rfPasteboard() clearContents]; [rfPasteboard() setString:[@"action " stringByAppendingString:n] forType:NSPasteboardTypeString]; };   // a "::: copy" button: its id, so a test can see it arrive
             __weak View *wv = v;
             v->text = ^{
                 NSString *note = [NSString stringWithContentsOfFile:[f stringByAppendingString:@".busy"] encoding:NSUTF8StringEncoding error:nil];
@@ -1306,6 +1329,7 @@ static void scanDir(NSMutableArray *out, NSMutableSet *seen, const char *dir, in
     if (doc) {   // a text view: its blocks ("| [p] …"), how far it is scrolled, its ↩ actions
         for (NSString *l in [doc.plain componentsSeparatedByString:@"\n"]) if (l.length) [txt appendFormat:@"| %@\n", l];
         if (view->busy) [txt appendFormat:@"~ %@\n", view->busyNote ?: @""];   // the spinner, and what is said beside it
+        for (NSValue *v in doc.copyPoints) [txt appendFormat:@"⧉ %d,%d\n", (int)v.pointValue.x, (int)(v.pointValue.y - list->off)];   // copy buttons, where a click= reaches them
         [txt appendFormat:@"^ %d of %d\n", (int)list->off, (int)MAX(0, [self textHeight] - list.bounds.size.height)];
         if (view->verb) [txt appendFormat:@"↩ %@\n", view->verb];
         if (view->altVerb) [txt appendFormat:@"⌘↩ %@\n", view->altVerb];
@@ -1327,6 +1351,17 @@ static void scanDir(NSMutableArray *out, NSMutableSet *seen, const char *dir, in
     IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
     CGContextScaleCTM(out, scale, scale);
     for (CALayer *l in [iconLayers arrayByAddingObject:logo]) if (!l.hidden && l.contents) CGContextDrawImage(out, l.frame, (__bridge CGImageRef)l.contents);
+    if (pics && !pics.hidden) {   // a text view's pictures, cut off where the list ends
+        CGContextSaveGState(out); CGContextClipToRect(out, pics.frame);
+        for (CALayer *l in pics.sublayers) if (!l.hidden && l.contents) {
+            CGRect f = CGRectOffset(l.frame, pics.frame.origin.x, pics.frame.origin.y);
+            CGContextSaveGState(out);
+            CGPathRef rr = CGPathCreateWithRoundedRect(f, 8, 8, NULL); CGContextAddPath(out, rr); CGContextClip(out); CGPathRelease(rr);
+            CGContextDrawImage(out, f, (__bridge CGImageRef)l.contents);
+            CGContextRestoreGState(out);
+        }
+        CGContextRestoreGState(out);
+    }
     if (!caret.hidden) { CGContextSetFillColorWithColor(out, caret.backgroundColor); CGContextFillRect(out, caret.frame); }
     if (spin && !spin.hidden) {   // a still of the spinner
         CGContextSetStrokeColorWithColor(out, spin.strokeColor); CGContextSetLineWidth(out, 2); CGContextSetLineCap(out, kCGLineCapRound);
@@ -1441,6 +1476,27 @@ static void drawView(NSView *v, CGContextRef c) {
         l.hidden = NO;
     }
     for (; n < iconLayers.count; n++) iconLayers[n].hidden = YES;
+    // A text view's pictures are colour layers too, inside one that clips them to the list as they scroll.
+    NSArray *vis = doc ? [doc imagesAt:list->off height:lf.size.height] : @[];
+    if (vis.count && !pics) {
+        pics = [CALayer layer]; pics.masksToBounds = YES; pics.actions = @{@"bounds": NSNull.null, @"position": NSNull.null, @"hidden": NSNull.null, @"sublayers": NSNull.null};
+        [canvas.layer insertSublayer:pics above:base];
+    }
+    pics.hidden = !vis.count;
+    if (vis.count) {
+        pics.frame = lf;
+        while (pics.sublayers.count > vis.count) [pics.sublayers.lastObject removeFromSuperlayer];
+        while (pics.sublayers.count < vis.count) {
+            CALayer *l = [CALayer layer]; l.cornerRadius = 8; l.masksToBounds = YES;
+            l.actions = @{@"contents": NSNull.null, @"position": NSNull.null, @"bounds": NSNull.null};
+            [pics addSublayer:l];
+        }
+        for (NSUInteger i = 0; i < vis.count; i++) {
+            NSRect r = [vis[i][1] rectValue];
+            pics.sublayers[i].frame = CGRectMake(r.origin.x, lf.size.height - NSMaxY(r), r.size.width, r.size.height);
+            pics.sublayers[i].contents = vis[i][0];
+        }
+    } else if (pics.sublayers.count) pics.sublayers = nil;   // let go of the pixels
     // The spinner is a layer turned by the render server, like the caret's blink: while it spins nothing is repainted.
     BOOL spinning = doc && view->busy;
     CGFloat st = spinning ? [self spinnerTop] : 0;
