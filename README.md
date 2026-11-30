@@ -1,8 +1,8 @@
 # rayfast
 
 A tiny native macOS launcher: open apps, bind global hotkeys to apps, quick conversions
-(math, units, currency, time zones), script commands, clipboard history, window management, snippets, quicklinks
-and system commands. Raycast-style layout. Objective-C + AppKit, no Swift, no WebKit, no Node.
+(math, units, currency, time zones), script commands, clipboard history, window management, snippets, quicklinks,
+system commands and Ask AI. Raycast-style layout. Objective-C + AppKit, no Swift, no WebKit, no Node.
 
 ```
 make            # build/rayfast.app
@@ -39,6 +39,7 @@ rows records a global hotkey for it.
 | [Window management](docs/windows.md) | `left half`, `max`, `next display`…: halves, quarters, thirds, restore | `win.m` |
 | [Snippets and quicklinks](docs/snippets.md) | text you paste often, and links with a `{query}`, in two plain files | `snip.m` |
 | [System commands](docs/system.md) | sleep, lock, volume, quit and kill, emoji, `uuid`, `base64`, `battery`… | `sys.m` |
+| [Ask AI](docs/ai.md) | a conversation with `codex`, `claude`, `gemini`, `opencode` or a command of yours, with follow-ups | `ai.m` |
 
 `launcher.pin = Clipboard History, Search Emoji` in the config puts those commands, by title, above the suggested apps
 when the launcher opens, so the first one is a `↩` away.
@@ -119,6 +120,11 @@ with `RF_MODULE` and hands the launcher rows (`Cmd`) for a root query, or a whol
 `ui.m`. A row with an id can be bound to a global hotkey with `⌘K` (`ctrl+opt+left = cmd:window.left-half` in the
 config), and `<module>.<name> = value` config lines are that module's settings. The interface is in `rf.h`.
 
+**Text views.** A module's view can show text in place of rows: Markdown (headings, emphasis, code, lists, quotes,
+tables, links), wrapped and scrollable, with `↩` handed to the module. `text.m` lays it out block by block and
+paints the blocks in view into the same grayscale surface as everything else, so there is no `NSTextView` and no
+TextKit; with a page of text on screen the window is at ~13 MiB. Ask AI is built on it.
+
 ## Testing hooks
 
 `kill -USR1 <pid>` toggles the launcher. Environment variables: `RF_CONFIG_DIR` (another config dir),
@@ -127,7 +133,9 @@ DigUp's own; a missing path acts as "not installed"), `RF_DIGUP_DEST` and `RF_DI
 DigUp, and not opening it), `RF_NOHOTKEY=1` (register no hotkeys) with `RF_TOGGLE=hyper+9` (a private toggle), `RF_DEBUG=1` (log hotkey→commit
 latency to stderr), `RF_SNAP=/path/x` (`kill -USR2` renders the window with the query in `/path/x.q` to
 `/path/x.png` and, as text, to `/path/x.txt`; `query|down|up|enter|cmdenter|esc|cmdk|q=more|cmd=<cid>|key=<combo>|nopng` steps through it (`cmd=` runs a module command as its hotkey would, `key=cmd+shift+p` presses one of the selected row's `Cmd->keys`), and
-`@same` re-renders the current state), `RF_HEADLESS=1` (everything but the window: nothing appears on screen and focus
+`@same` re-renders the current state; `text=/path/file.md` opens a text view on a Markdown file, with `pageup`, `pagedown`, `refresh` and
+`click=x,y` to drive it, and the snapshot then lists its blocks as `| [p] …` lines), `RF_NOOPEN=1` (a clicked link is recorded in
+the snapshot as `@ url`, not opened), `RF_AI_PATH=a:b` (the only PATH Ask AI looks for a harness on), `RF_HEADLESS=1` (everything but the window: nothing appears on screen and focus
 stays where it is), `RF_DATA_DIR` (another folder for modules' state). `rayfast --run <module> args…` calls a module's
 command-line entry. `rayfast --eval "5 km to mi"` runs the conversion engine from the command line.
 

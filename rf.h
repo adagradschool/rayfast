@@ -52,6 +52,8 @@ int uiEval(int argc, const char **argv);
     int score;                 // rank among root results, higher first: use rfMatch()
     void (^run)(BOOL alt);     // ↩, or ⌘↩ with alt = YES. Main thread, launcher still open: finish with uiHide(),
                                // uiHideAndPaste(), uiPush() or uiRefresh()
+    BOOL fallback;             // root query only: not ranked among the results but listed under "Use “query” with…", after
+                               // Search Files, whatever was typed (the query is this command's input)
     NSDictionary<NSString *, void (^)(void)> *keys;   // optional more actions on the selected row, by combo in config
                                // syntax ("cmd+shift+p", "ctrl+x"); checked before the launcher's own keys. Name them in the
                                // view's hint. After uiRefresh() the selection stays at the same position
@@ -95,6 +97,7 @@ void uiPush(View *v);         // show a view (one level: pushing replaces the cu
 void uiPop(void);
 void uiRefresh(void);         // recompute the visible rows, or a text view's text (async results arrived)
 void uiSetQuery(NSString *q); // replace what is typed in the search box (a text view clears it after ↩)
+void uiTextEnd(void);         // scroll a text view to its end (the view's own ↩ added something there)
 void uiOpenURL(NSString *url);   // hide, then open in the default browser (tests: RF_NOOPEN=1 only records it in the snapshot)
 void uiBusy(int delta);       // +1 while work must outlive the launcher window (a running script): holds off the respawn; -1 when done
 BOOL uiRunCommand(NSString *cid);

@@ -1,0 +1,170 @@
+#!/bin/zsh
+# Ask AI (ai.m) against stand-in harnesses: small scripts named codex, claude, gemini and opencode that log how they were
+# called and print what the real ones print. No real harness, no network: RF_AI_PATH is the only PATH they are found on.
+cd ${0:A:h:h:h}
+source tests/mod.sh
+bad=0; check() { if eval "$2"; then print "ok   $1"; else print "FAIL $1"; bad=1; [[ -n $AI_TEST_DEBUG ]] && { print -r -- "$s" | sed 's/^/     /'; for f in $T/*.log(N); do print "     -- $f:t (last call)"; last ${f:t:r} | sed 's/^/     /'; done; }; fi }   # AI_TEST_DEBUG=1: the screen and the last calls behind a failure
+rf_dirs; T=${RF_T:A}; mkdir -p $T/bin   # :A, the real path: what a harness reports as its folder
+export RF_AI_PATH=$T/bin:/usr/bin:/bin T
+pb() { RF_PASTEBOARD=rayfast-test-$$ $RF_BIN --run snippets pb-get; }
+restart() { [[ -n $RF_PID ]] && { kill $RF_PID; wait $RF_PID 2>/dev/null; }; print -r -- "$1" > $T/cfg/config; rf_start; }   # same folders: what is on disk stays
+settled() { for i in {1..${2:-80}}; do s=$(rf_snap "@same"); [[ $s == *"New Chat"* ]] && return 0; sleep 0.1; done; return 1; }   # no run in flight
+ask() { rf_snap "@same|q=$1|enter" >/dev/null; settled; }
+calls() { grep -c '^argv:' $T/$1.log 2>/dev/null || print 0; }
+last() { awk -v RS='\n== \n' 'END { printf "%s", $0 }' $T/$1.log; }   # the last call's record: argv, cwd, stdin
+
+# each stand-in appends "argv: …", "cwd: …", "stdin: …" and "== " to $T/<name>.log
+fake() { print -r -- "#!/bin/zsh
+{ print -r -- \"argv: \$*\"; print -r -- \"cwd: \$PWD\"; } >> \$T/$1.log
+$2
+print '== ' >> \$T/$1.log" > $T/bin/$1; chmod +x $T/bin/$1; }
+fake codex '
+in=$(cat); print -r -- "stdin: $in" >> $T/codex.log
+print -r -- "{\"type\":\"thread.started\",\"thread_id\":\"thread-1\"}"
+print -r -- "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"error\",\"message\":\"Codex is ignoring 1 unrecognized configuration setting.\"}}"
+if [[ "$*" == *resume* && -e $T/break-resume ]]; then print -u2 "Error: thread/resume failed: no rollout found"; print "== " >> $T/codex.log; exit 1; fi
+if [[ -e $T/fail ]]; then print -r -- "{\"type\":\"turn.failed\",\"error\":{\"message\":\"usage limit reached, try again at 9 pm\"}}"; print "== " >> $T/codex.log; exit 1; fi
+n=$(grep -c "^argv:" $T/codex.log)
+print -r -- "{\"type\":\"turn.started\"}"
+print -r -- "{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"agent_message\",\"text\":\"Answer **$n** from codex.\"}}"
+print -r -- "{\"type\":\"turn.completed\",\"usage\":{}}"'
+fake claude '
+in=$(cat); print -r -- "stdin: $in" >> $T/claude.log
+ev() { print -r -- "{\"type\":\"stream_event\",\"event\":$1}"; }
+ev "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"
+ev "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Half an \"}}"
+sleep 1.5
+ev "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"answer, then all of it.\"}}"
+print -r -- "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"Half an answer, then all of it.\"}]}}"
+print -r -- "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Half an answer, then all of it.\"}"
+print $$ > $T/claude.pid
+sleep 300   # a hook that never returns: the answer is in, the process is not going anywhere'
+fake gemini '
+in=$(cat); print -r -- "stdin: $in" >> $T/gemini.log
+print "Hook registry initialized with 0 hook entries"
+print -r -- "{\"type\":\"init\",\"session_id\":\"g-1\",\"model\":\"auto\"}"
+print -r -- "{\"type\":\"message\",\"role\":\"user\",\"content\":\"echo of the prompt\"}"
+print -r -- "{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"From \",\"delta\":true}"
+print -r -- "{\"type\":\"message\",\"role\":\"assistant\",\"content\":\"gemini.\",\"delta\":true}"
+print -r -- "{\"type\":\"result\",\"status\":\"success\"}"'
+fake opencode '
+print "stdin: -" >> $T/opencode.log
+print -r -- "{\"type\":\"step_start\",\"sessionID\":\"ses_abc\",\"part\":{\"type\":\"step-start\"}}"
+print -r -- "{\"type\":\"text\",\"sessionID\":\"ses_abc\",\"part\":{\"type\":\"text\",\"text\":\"From opencode.\"}}"'
+print -r -- '#!/bin/zsh
+in=$(cat); { print -r -- "argv: $*"; print -r -- "stdin: $in"; print "== "; } >> $T/mine.log
+q=${${in##*User: }##*$'"'"'\n'"'"'}; [[ $in == *"Reply to the user"* ]] && q=${${in##*User: }%%$'"'"'\n'"'"'*}   # the question being asked, not the ones before it
+[[ $q == slow* ]] && { printf "First part"; print $$ > $T/mine.pid; sleep 30; }
+[[ $q == silent* ]] && { print $$ > $T/mine.pid; sleep 30; }
+[[ $q == broken* ]] && { print -u2 "mine: model not found"; exit 3; }
+print "# Heading\n\nA *plain text* answer with \`code\`."' > $T/bin/mine; chmod +x $T/bin/mine
+
+restart "ai.harness = codex"
+s=$(rf_snap "ask ai")
+check "“ask ai” finds the command, with the harness named" '[[ $s == *"> Ask AI | codex {ai.ask}"* ]]'
+s=$(rf_snap "why is the sky blue")
+check "any query can be asked: listed after Search Files, which stays selected" '[[ "$(print -r -- $s | tail -2 | tr "\n" "~")" == "> Search Files"*"~  Ask AI~" ]]'
+s=$(rf_snap "ask ai|enter")
+check "an empty chat says who answers" '[[ $s == *"Ask anything"* && $s == *"Answers come from codex, running on this Mac."* && $s == *"? "*"[Ask anything…]"* ]]'
+check "…and has no second action yet" '[[ $s != *"⌘↩"* && $s == *"↩ Ask"* ]]'
+
+rf_snap "why is 2*3 not _six_|down|enter" >/dev/null; settled
+check "the typed query is asked, shown as typed, and answered" '[[ $s == *"| [quote] why is 2*3 not _six_"* && $s == *"| [p] Answer 1 from codex."* ]]'
+check "codex: non-interactive, JSON, read-only, prompt on stdin" '[[ "$(last codex)" == *"argv: exec --skip-git-repo-check --json -c sandbox_mode=\"read-only\" -"* ]]'
+check "…and a config warning is not an error" '[[ $s != *"unrecognized"* ]]'
+check "the first prompt says how to answer, then the question" '[[ "$(last codex)" == *"stdin: You are answering a question typed into a launcher"*"why is 2*3 not _six_"* ]]'
+check "it runs in the chat's own empty folder" '[[ "$(last codex)" == *"cwd: $T/data/ai/work/"* && -z "$(find $T/data/ai/work -mindepth 2)" ]]'
+check "footer: the harness, new chat, copy, and paste as the second action" '[[ $s == *"= codex  ·  ⌘N New Chat  ·  ⇧⌘C Copy"* && $s == *"⌘↩ Paste Answer"* && $s == *"[Ask a follow-up…]"* ]]'
+
+ask "and why not seven"
+check "a follow-up resumes the harness's session with just the question" '[[ "$(last codex)" == *"argv: exec resume --skip-git-repo-check --json -c sandbox_mode=\"read-only\" thread-1 -"*"stdin: and why not seven"* && "$(last codex)" != *"launcher"* ]]'
+check "both turns are on screen, in order" '[[ $s == *"Answer 1 from codex."*"| [quote] and why not seven"*"| [p] Answer 2 from codex."* ]]'
+
+touch $T/break-resume; n=$(calls codex); ask "third question"
+check "a session that cannot be resumed: asked again with the conversation so far" '[[ $(calls codex) == $((n + 2)) && "$(last codex)" == *"argv: exec --skip"*"User: why is 2*3 not _six_"*"Assistant: Answer **1** from codex."*"User: third question"* ]]'
+check "…and the answer arrives as if nothing happened" '[[ $s == *"| [quote] third question"*"| [p] Answer 4 from codex."* && $s != *"No answer"* ]]'
+rm $T/break-resume
+
+rf_snap "@same|key=cmd+shift+c" >/dev/null
+check "⇧⌘C copies the last answer as Markdown" '[[ "$(pb)" == "Answer **4** from codex." ]]'
+check "the launcher stays open on the chat" '[[ "$(rf_snap "@same")" == *"third question"* ]]'
+
+touch $T/fail; ask "will this work"
+check "a failed turn says so, with the harness's own words" '[[ $s == *"| [p] No answer: codex exited with status 1."*"| [code] usage limit reached, try again at 9 pm"* ]]'
+rm $T/fail; ask "and now"
+check "the question after a failure starts a fresh session with the transcript, minus the failed turn" '[[ "$(last codex)" == *"argv: exec --skip"*"User: third question"*"User: and now"* && "$(last codex)" != *"will this work"* ]]'
+
+# what is on disk is the conversation: another process (as after the respawn) shows it, and another harness can carry it on
+restart "ai.harness = gemini"
+s=$(rf_snap "|cmd=ai.ask")
+check "the hotkey command opens the chat, with the conversation from before" '[[ $s == *"| [quote] why is 2*3 not _six_"*"| [quote] and now"* ]]'
+check "it opens at the end" '[[ "${${(M)${(f)s}:#\^ *}% of *}" != "^ 0" ]]'
+ask "what about gemini"
+check "a different harness gets the conversation as a prompt, not someone else's session" '[[ "$(last gemini)" == *"argv: -o stream-json"$'"'"'\n'"'"'* && "$(last gemini)" == *"User: and now"*"User: what about gemini"* ]]'
+check "gemini: deltas joined, log noise ignored" '[[ $s == *"| [p] From gemini."* && $s != *"Hook registry"* && $s != *"echo of the prompt"* ]]'
+ask "again"
+check "gemini follow-up: the latest session of this chat's folder" '[[ "$(last gemini)" == *"argv: -o stream-json --resume latest"*"cwd: $T/data/ai/work/"*"stdin: again"* ]]'
+
+s=$(rf_snap "@same|key=cmd+n")
+check "⌘N starts over" '[[ $s == *"Ask anything"* && $s != *"[quote]"* && -z "$(find $T/data/ai/work -mindepth 2 2>/dev/null)" ]]'
+ask "fresh"
+check "…with no session to resume" '[[ "$(last gemini)" == *"argv: -o stream-json"$'"'"'\n'"'"'* && "$(last gemini)" != *"User:"* ]]'
+
+restart $'ai.harness = opencode\nai.model = some/model'
+rf_snap "|cmd=ai.ask|key=cmd+n" >/dev/null; ask "--help me"
+check "opencode: read-only agent, model passed, the prompt a plain argument" '[[ "$(last opencode)" == *"argv: run --agent plan --format json -m some/model -- You are answering"*"--help me"* ]]'
+ask "more"
+check "opencode follow-up: its session id" '[[ "$(last opencode)" == *"argv: run --agent plan --format json -m some/model -s ses_abc -- more"* && $s == *"From opencode."*"From opencode."* ]]'
+
+restart "ai.harness = claude"
+rf_snap "|cmd=ai.ask|key=cmd+n" >/dev/null
+rf_snap "@same|q=stream please|enter" >/dev/null; sleep 0.8; s=$(rf_snap "@same")
+check "the answer shows while it is still arriving" '[[ $s == *"| [p] Half an"* && $s != *"all of it"* && $s == *"= claude  ·  Answering…"*"esc stops"* ]]'
+check "…with no ↩ action meanwhile" '[[ $s != *"↩ Ask"* ]]'
+s=$(rf_snap "@same|q=typed early|enter")
+check "a question typed meanwhile stays typed" '[[ $s == "? typed early "* && $(calls claude) == 1 ]]'
+rf_snap "@same|q=" >/dev/null; settled
+check "claude: the whole answer once, not doubled by its summary events" '[[ "$(print -r -- $s | grep -c "all of it")" == 1 && $s == *"| [p] Half an answer, then all of it."* ]]'
+check "claude: web tools only, no MCP, none of the user's settings, its own session id" '[[ "$(last claude)" == *"argv: -p --tools WebSearch,WebFetch --allowedTools WebSearch,WebFetch --strict-mcp-config --setting-sources  --output-format stream-json --verbose --include-partial-messages --session-id "* ]]'
+sleep 4.5
+check "a harness that will not exit after answering is put down" '! kill -0 $(cat $T/claude.pid) 2>/dev/null'
+sid=${${"$(last claude)"##*--session-id }%%$'\n'*}
+rf_snap "@same|q=next|enter" >/dev/null; sleep 0.5
+check "claude follow-up resumes that session" '[[ -n $sid && "$(grep "^argv:" $T/claude.log | tail -1)" == *"--resume $sid" ]]'
+s=$(rf_snap "@same|esc")
+check "esc stops a run in flight and stays in the chat" '[[ $s == *"| [quote] next"*"Stopped."* && $s == *"= claude  ·  ⌘N New Chat"* ]]'
+check "…keeping what had arrived" '[[ $s == *"| [quote] next"*"| [p] Half an"* ]]'
+check "esc again leaves" '[[ "$(rf_snap "@same|esc")" == *"# Suggestions"* ]]'
+
+restart $'ai.harness = claude\nai.command = mine --flag\nai.timeout = 5'
+rf_snap "|cmd=ai.ask|key=cmd+n" >/dev/null; ask "one"; ask "two"
+check "ai.command wins over ai.harness, runs through the shell, and is named in the chat" '[[ "$(last mine)" == *"argv: --flag"* && $s == *"= custom  ·"* ]]'
+check "its plain text is the answer, as Markdown" '[[ $s == *"| [h1] Heading"*"| [p] A plain text answer with code."* ]]'
+check "every question carries the conversation" '[[ "$(last mine)" == *"User: one"*"Assistant: # Heading"*"User: two"* ]]'
+rf_snap "@same|q=slow one|enter" >/dev/null; sleep 0.7; s=$(rf_snap "@same")
+check "plain output streams too" '[[ $s == *"| [p] First part"* ]]'
+rf_snap "@same|esc" >/dev/null; sleep 0.3
+check "stopping kills the command" '! kill -0 $(cat $T/mine.pid) 2>/dev/null'
+rf_snap "@same|q=slow again|enter" >/dev/null; sleep 0.7
+s=$(rf_snap "asked from the root meanwhile|down|enter")
+check "a question from the root while one is being answered waits in the box" '[[ $s == "? asked from the root meanwhile "* && $s == *"| [quote] slow again"* ]]'
+kill $RF_PID; wait $RF_PID 2>/dev/null; sleep 0.3
+check "quitting rayfast takes the running harness with it" '! kill -0 $(cat $T/mine.pid) 2>/dev/null'
+rf_start; rf_snap "|cmd=ai.ask" >/dev/null
+rf_snap "@same|q=broken|enter" >/dev/null; settled
+check "a failing command: its status and what it wrote to stderr" '[[ $s == *"No answer: ai.command exited with status 3."*"| [code] mine: model not found"* ]]'
+rf_snap "@same|key=cmd+n|q=silent|enter" >/dev/null; sleep 7.5; s=$(rf_snap "@same")
+check "nothing for ai.timeout seconds: stopped, and said so" '[[ $s == *"ai.command said nothing for 5 s and was stopped."* ]] && ! kill -0 $(cat $T/mine.pid) 2>/dev/null'
+rf_snap "@same|q=one more|enter" >/dev/null; settled; rf_snap "@same|cmdenter" >/dev/null
+check "⌘↩ puts the last answer on the clipboard for pasting, and closes" '[[ "$(pb)" == "# Heading"*"with \`code\`." && "$(rf_snap "@same")" == *"# Suggestions"* ]]'
+
+rm $T/bin/codex; restart "ai.harness = codex"
+rf_snap "|cmd=ai.ask|key=cmd+n" >/dev/null; ask "anyone there"
+check "a harness that is not installed" '[[ $s == *"codex is not installed: it is not on the PATH your Terminal has."* ]]'
+restart "ai.harness = chatgpt"
+s=$(rf_snap "|cmd=ai.ask|q=hello|enter")
+check "an unknown harness name: the choices, and the question stays typed" '[[ $s == *"No harness called “chatgpt”."* && $s == "? hello "* ]]'
+
+check "nothing left running" '[[ -z "$(pgrep -f "$T/bin/")" ]]'
+rf_stop
+exit $bad

@@ -1247,7 +1247,7 @@ static void scanDir(NSMutableArray *out, NSMutableSet *seen, const char *dir, in
         if ([p isEqual:@"up"]) [self moveSel:-1];
         if ([p isEqual:@"enter"]) [self activateSelected];
         if ([p isEqual:@"cmdenter"]) [self activateAlt];
-        if ([p isEqual:@"esc"]) [self back];
+        if ([p isEqual:@"esc"] && ![self rowKey:53 mods:0]) [self back];   // as the key does: a view or row may have its own use for it
         if ([p isEqual:@"tab"] && fileMode) [self switchProvider];
         if ([p isEqual:@"pagedown"]) [self scrollText:list.bounds.size.height - 40];
         if ([p isEqual:@"pageup"]) [self scrollText:-(list.bounds.size.height - 40)];
@@ -1538,6 +1538,7 @@ static void drawView(NSView *v, CGContextRef c) {
         // only a view already at its end follows the end.
         NSString *s = view->text() ?: @"";
         CGFloat vh = list.bounds.size.height;
+        if (view->placeholder) gPlaceholder = view->placeholder;   // a text view may change it as it goes ("Ask a follow-up…")
         if (!doc || ![s isEqual:docSrc]) {
             BOOL atEnd = doc && list->off >= doc.height - vh - 2;
             doc = [TextDoc docWithMarkdown:s width:W reusing:doc]; docSrc = [s copy];
@@ -1572,7 +1573,7 @@ static void drawView(NSView *v, CGContextRef c) {
             if (!t.length) continue;
             NSMutableArray<Cmd *> *found = [NSMutableArray array];
             for (int i = 0; i < gModN; i++) if (gMods[i]->search) gMods[i]->search(t, t.lowercaseString.UTF8String, found);
-            for (Cmd *cm in found) if (cm->title && [cm->title caseInsensitiveCompare:t] == NSOrderedSame) {
+            for (Cmd *cm in found) if (!cm->fallback && cm->title && [cm->title caseInsensitiveCompare:t] == NSOrderedSame) {
                 if (!pinned) { [out addObject:mkItem(K_HEADER, @"Pinned", nil, nil, nil)]; pinned = YES; }
                 [out addObject:cmdItem(cm)];
                 break;
@@ -1590,7 +1591,7 @@ static void drawView(NSView *v, CGContextRef c) {
         }
         NSMutableArray<Cmd *> *cmds = [NSMutableArray array];   // modules' rows rank among the apps
         for (int i = 0; i < gModN; i++) if (gMods[i]->search) gMods[i]->search(trim(q), lq, cmds);
-        for (Cmd *cm in cmds) [scored addObject:@[@(cm->score), cm]];
+        for (Cmd *cm in cmds) if (!cm->fallback) [scored addObject:@[@(cm->score), cm]];
         [scored sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSArray *x, NSArray *y) { return [y[0] compare:x[0]]; }];
         BOOL header = NO;
         for (NSUInteger i = 0; i < MIN((NSUInteger)MAXAPPS, scored.count); i++) {
@@ -1621,6 +1622,7 @@ static void drawView(NSView *v, CGContextRef c) {
         [out addObject:mkItem(K_HEADER, [NSString stringWithFormat:@"Use “%@” with…", tq], nil, nil, nil)];
         Item *fs = mkItem(K_ACTION, @"Search Files", wantDigup() ? @"DigUp" : @"Spotlight", nil, @"⌕"); fs->action = @selector(enterFileMode);
         [out addObject:fs];
+        for (Cmd *cm in cmds) if (cm->fallback) [out addObject:cmdItem(cm)];   // modules that take any query (Cmd->fallback)
     }
     rows = out;
     sel = -1;
@@ -2129,6 +2131,7 @@ void uiHide(void) { [gR hide]; }
 void uiPush(View *v) { [gR pushView:v]; }
 void uiPop(void) { if (gR->view) { [gR closeView]; [gR refresh]; } }
 void uiSetQuery(NSString *q) { if (!gR || gR->recording) return; gR->field.stringValue = q ?: @""; [gR refresh]; }
+void uiTextEnd(void) { [gR scrollText:1e9]; }
 void uiOpenURL(NSString *url) {
     NSURL *u = [NSURL URLWithString:url];
     // The text may be a model's: a click opens web pages and mail drafts only, never file: or an app's own URL scheme.
