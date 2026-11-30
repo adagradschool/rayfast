@@ -337,7 +337,7 @@ static void layout(TBlock *b, CGFloat width) {
             CGFloat maxw = floor(avail * 0.76) - 28;
             b->w = MIN(maxw, ceil([b->str boundingRectWithSize:NSMakeSize(maxw, 1e6) options:NSStringDrawingUsesLineFragmentOrigin].size.width) + 1);
             b->x = PADX + avail - b->w - 14;
-            b->h = heightOf(b->str, b->w) + 18;
+            b->h = heightOf(b->str, b->w) + 18 + 22;   // the pill, and under it a row for its copy button
         } else {
             NSMutableAttributedString *m = [rich(b->src, [b->marker isEqual:@"center"] ? 13.5 : BODY, NSFontWeightRegular, dim, 0) mutableCopy];
             if ([b->marker isEqual:@"center"]) {
@@ -400,7 +400,7 @@ static void layout(TBlock *b, CGFloat width) {
         BOOL bubble = b->kind == B_DIV && isBubble(b->marker);
         b->gap = !prev ? (b->kind == B_DIV && [b->marker isEqual:@"center"] ? 104 : 0) : bubble ? 26
                : b->kind == B_DIV && isCopy(b->marker) ? 9
-               : prev->kind == B_DIV && isBubble(prev->marker) ? 16 : b->kind == B_HEAD ? 18 : (b->kind == B_ITEM && prev->kind == B_ITEM) ? 5 : 11;
+               : prev->kind == B_DIV && isBubble(prev->marker) ? 10 : b->kind == B_HEAD ? 18 : (b->kind == B_ITEM && prev->kind == B_ITEM) ? 5 : 11;
         h += b->gap;
         if (bubble) d->_anchor = h - 2 * PADY;   // scrolled here, the bubble sits where the view's first block would (h runs PADY ahead of its top)
         h += b->h;
@@ -414,7 +414,7 @@ static void layout(TBlock *b, CGFloat width) {
 static NSRect copyRect(TBlock *b, CGFloat y, CGFloat width) {
     if (b->kind == B_CODE) return NSMakeRect(width - PADX - 12 - 14, y + 10, 14, 14);
     if (b->kind == B_IMAGE && b->img) return NSMakeRect(b->x + b->w + 12, y + 4, 14, 14);
-    if (b->kind == B_DIV && isBubble(b->marker)) return NSMakeRect(b->x - 14 - 12 - 14, y + round((b->h - 14) / 2), 14, 14);
+    if (b->kind == B_DIV && isBubble(b->marker)) return NSMakeRect(b->x + b->w + 14 - 14 - 8, y + b->h - 14, 14, 14);   // under the pill, at its right end
     if (b->kind == B_DIV && isCopy(b->marker)) return NSMakeRect(PADX + 1, y + 2, 14, 14);
     return NSZeroRect;
 }
@@ -469,8 +469,8 @@ static void drawCopy(NSRect r, BOOL done) {   // two overlapping sheets, or a ti
             if (isCopy(b->marker)) break;
             if (isBubble(b->marker)) {
                 [[ink colorWithAlphaComponent:0.09] setFill];
-                [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(b->x - 14, y, b->w + 28, b->h) xRadius:15 yRadius:15] fill];
-                [b->str drawWithRect:NSMakeRect(b->x, y + 9, b->w, b->h - 18) options:o];
+                [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(b->x - 14, y, b->w + 28, b->h - 22) xRadius:15 yRadius:15] fill];
+                [b->str drawWithRect:NSMakeRect(b->x, y + 9, b->w, b->h - 18 - 22) options:o];
             } else [b->str drawWithRect:NSMakeRect(b->x, y, b->w, b->h) options:o];
             break;
         case B_RULE:

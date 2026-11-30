@@ -18,7 +18,7 @@ the top of the empty launcher.
 | `↑` `↓`, page keys, `⌘↑` `⌘↓`, wheel | scroll |
 | click | open a link (web and mail links only) or a picture; on a copy button, copy |
 
-Copy buttons: one beside each of your questions (to ask the same thing somewhere else), one in the corner of every
+Copy buttons: one under each of your questions (to ask the same thing somewhere else), one in the corner of every
 code block (the code alone), one under each answer (all of it, as Markdown) and one beside a picture (the file). The
 button shows a tick when it has copied.
 
