@@ -22,7 +22,7 @@ static const char *const NAMES[] = {"codex", "claude", "gemini", "opencode", "cu
 
 @interface AIRun : NSObject { @public
     int kind, attempt; pid_t pid; BOOL resumed, retried, finished, stopped, done, local;
-    NSString *question, *prompt, *session, *status, *pending;
+    NSString *question, *prompt, *session, *status; NSMutableArray<NSString *> *notes;
     NSMutableString *text, *err, *stray; NSMutableData *line;
     double started, lastOut;
 }
@@ -30,7 +30,7 @@ static const char *const NAMES[] = {"codex", "claude", "gemini", "opencode", "cu
 @implementation AIRun
 @end
 
-static NSMutableArray<NSMutableDictionary *> *gTurns;   // {q, a} or {q, a (what arrived), err (a sentence), detail (the harness's own words)}
+static NSMutableArray<NSMutableDictionary *> *gTurns;   // {q, a, notes (what it said on the way, if anything)} or {q, a (what arrived), err (a sentence), detail (the harness's own words)}
 static NSString *gSession, *gSessionOf, *gChat;          // the harness's session, which harness (and model) it belongs to, this chat's folder name
 static AIRun *gRun;
 static View *gView;                                      // set while our view is the one on screen
@@ -107,6 +107,14 @@ static NSString *tidy(NSString *s) {   // an error to show: no colour codes, not
     NSString *t = [o stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     return t.length > 600 ? [[t substringToIndex:600] stringByAppendingString:@"…"] : t;
 }
+static void appendNotes(NSMutableString *o, NSArray *notes) {   // each as an aside: its words, without a line that would end the aside early
+    for (NSString *n in [notes isKindOfClass:NSArray.class] ? notes : @[]) {
+        if (![n isKindOfClass:NSString.class]) continue;
+        NSMutableArray *ls = [NSMutableArray array];
+        for (NSString *l in [n componentsSeparatedByString:@"\n"]) if (trim(l).length && ![trim(l) hasPrefix:@":::"]) [ls addObject:trim(l)];
+        if (ls.count) [o appendFormat:@"::: dim\n%@\n:::\n\n", [ls componentsJoinedByString:@"\n"]];
+    }
+}
 static NSString *buildText(void) {
     NSString *name; int kind = harnessKind(&name);
     NSMutableString *o = [NSMutableString string];
@@ -118,6 +126,7 @@ static NSString *buildText(void) {
     }
     for (NSDictionary *t in gTurns) {
         [o appendFormat:@"::: bubble\n%@\n:::\n\n", escaped(t[@"q"])];
+        appendNotes(o, t[@"notes"]);
         if ([t[@"a"] length]) [o appendFormat:@"%@\n\n", t[@"a"]];
         if (t[@"err"]) [o appendFormat:@"::: dim\n%@\n:::\n\n", escaped(t[@"err"])];
         if ([t[@"detail"] length])   // verbatim, as code: an error message is not Markdown
@@ -125,6 +134,7 @@ static NSString *buildText(void) {
     }
     if (gRun) {
         [o appendFormat:@"::: bubble\n%@\n:::\n\n", escaped(gRun->question)];
+        appendNotes(o, gRun->notes);
         if (gRun->text.length) [o appendString:gRun->text];
     }
     return o;
@@ -163,15 +173,14 @@ static void addText(AIRun *r, NSString *s, BOOL newBlock) {
     [r->text appendString:s];
 }
 static NSString *str(id v) { return [v isKindOfClass:NSString.class] ? v : nil; }
-// What an agent says before it goes off to look something up ("I'll check the current figures.") is progress, not the
-// answer: it is shown beside the spinner, one line of it, and what comes after takes its place.
-static NSString *asNote(NSString *s) {
-    NSString *l = trim([trim([s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) componentsSeparatedByString:@"\n"].firstObject ?: @"");
-    for (NSString *m in @[@"**", @"`", @"#"]) l = [l stringByReplacingOccurrencesOfString:m withString:@""];
-    l = trim(l);
-    return !l.length ? nil : l.length > 90 ? [[l substringToIndex:89] stringByAppendingString:@"…"] : l;
+// What an agent says before it goes off to look something up ("I'll check the current figures.") shows that it is at
+// work, so it is kept on screen, but it is not the answer: when more text follows, it moves to the turn's notes, which
+// are shown dimmed above the answer and are no part of what is copied, pasted or sent back as the conversation.
+static void demote(AIRun *r) {
+    NSString *t = [r->text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (t.length) [r->notes addObject:t];
+    [r->text setString:@""];
 }
-static void demote(AIRun *r) { if (r->text.length) { r->status = asNote(r->text) ?: r->status; [r->text setString:@""]; } }
 static NSDictionary *dict(id v) { return [v isKindOfClass:NSDictionary.class] ? v : nil; }
 // One line of a harness's JSON stream (its events as they are today; anything unknown is skipped, so a new event type
 // costs nothing). Returns YES when the line says the answer is complete.
@@ -185,12 +194,12 @@ static BOOL feedLine(AIRun *r, NSString *l) {
         if ([type isEqual:@"thread.started"]) r->session = str(d[@"thread_id"]) ?: r->session;
         else if ([type isEqual:@"item.started"] && [it isEqual:@"web_search"]) r->status = @"Searching the web";
         else if ([type isEqual:@"item.completed"] && [it isEqual:@"agent_message"]) {
-            // its messages come whole, and only the last is the answer: each one waits as a note until the next thing happens
-            r->pending = str(item[@"text"]) ?: r->pending; r->status = asNote(r->pending) ?: r->status;
+            // its messages come whole, and only the last is the answer: each is shown as it comes, and steps aside for the next
+            if (str(item[@"text"]).length) { demote(r); addText(r, str(item[@"text"]), NO); r->status = nil; }
         }
         else if ([type isEqual:@"error"]) [r->err setString:str(d[@"message"]) ?: @"error"];   // (items of type "error" are config warnings, not failures)
         else if ([type isEqual:@"turn.failed"]) [r->err setString:str(dict(d[@"error"])[@"message"]) ?: @"the turn failed"];
-        else if ([type isEqual:@"turn.completed"]) { [r->err setString:@""]; return YES; }   // whatever it reported on the way, it got there (finish() takes the pending message as the answer)
+        else if ([type isEqual:@"turn.completed"]) { [r->err setString:@""]; return YES; }   // whatever it reported on the way, it got there
         break;
     }
     case H_CLAUDE: {
@@ -198,7 +207,7 @@ static BOOL feedLine(AIRun *r, NSString *l) {
         if ([type isEqual:@"stream_event"] && [et isEqual:@"content_block_start"]) {
             NSString *bt = str(dict(ev[@"content_block"])[@"type"]);
             if ([bt isEqual:@"text"]) { if (r->text.length) [r->text appendString:@"\n\n"]; }
-            else if ([bt hasSuffix:@"tool_use"]) { demote(r); r->status = r->status ?: @"Searching the web"; }
+            else if ([bt hasSuffix:@"tool_use"]) { demote(r); r->status = @"Searching the web"; }
         } else if ([type isEqual:@"stream_event"] && [et isEqual:@"content_block_delta"]) addText(r, str(dict(ev[@"delta"])[@"text"]), NO);
         else if ([type isEqual:@"result"]) {
             if ([d[@"is_error"] isKindOfClass:NSNumber.class] && [d[@"is_error"] boolValue]) [r->err setString:str(d[@"result"]) ?: str(d[@"subtype"]) ?: @"error"];
@@ -209,7 +218,7 @@ static BOOL feedLine(AIRun *r, NSString *l) {
     }
     case H_GEMINI:
         if ([type isEqual:@"message"] && [str(d[@"role"]) isEqual:@"assistant"]) addText(r, str(d[@"content"]), NO);
-        else if ([type isEqual:@"tool_use"]) { demote(r); r->status = r->status ?: @"Looking things up"; }
+        else if ([type isEqual:@"tool_use"]) { demote(r); r->status = @"Looking things up"; }
         else if ([type isEqual:@"error"]) [r->err setString:str(d[@"message"]) ?: str(dict(d[@"error"])[@"message"]) ?: @"error"];
         else if ([type isEqual:@"result"]) {
             if (str(d[@"status"]) && ![str(d[@"status"]) isEqual:@"success"] && !r->err.length) [r->err setString:str(dict(d[@"error"])[@"message"]) ?: str(d[@"status"])];
@@ -220,7 +229,7 @@ static BOOL feedLine(AIRun *r, NSString *l) {
         NSDictionary *part = dict(d[@"part"]);
         if (str(d[@"sessionID"])) r->session = str(d[@"sessionID"]);
         if ([type isEqual:@"text"]) addText(r, str(part[@"text"]), YES);
-        else if ([type isEqual:@"tool_use"]) { demote(r); r->status = r->status ?: @"Looking things up"; }
+        else if ([type isEqual:@"tool_use"]) { demote(r); r->status = @"Looking things up"; }
         else if ([type isEqual:@"error"]) { NSDictionary *e = dict(d[@"error"]); [r->err setString:str(dict(e[@"data"])[@"message"]) ?: str(e[@"message"]) ?: str(e[@"name"]) ?: @"error"]; }
         break;
     }
@@ -477,7 +486,7 @@ static BOOL spawn(AIRun *r, NSArray<NSString *> *argv, NSString *path) {
 static void start(AIRun *r, NSString *session) {
     r->resumed = session != nil;
     r->attempt++; r->finished = r->done = r->local = NO; r->pid = 0;
-    [r->text setString:@""]; [r->err setString:@""]; [r->stray setString:@""]; r->line.length = 0; r->status = r->pending = nil;
+    [r->text setString:@""]; [r->err setString:@""]; [r->stray setString:@""]; r->line.length = 0; r->status = nil; r->notes = [NSMutableArray array];
     r->lastOut = CFAbsoluteTimeGetCurrent();
     // a resumed session already holds the conversation and how to answer; anything else gets both in the prompt
     r->prompt = session ? r->question : transcript(r->question);
@@ -496,7 +505,6 @@ static void finish(AIRun *r, int code) {
     r->finished = YES;
     if (gRun != r) return;
     if (r->kind == H_CUSTOM && r->line.length) feed(r, [NSData data]);
-    if (r->pending.length && !r->text.length && !r->stopped) [r->text setString:r->pending];   // codex: the last message it sent is the answer
     NSString *answer = [r->text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     BOOL ok = answer.length && !r->stopped && !r->err.length && (r->done || code == 0);
     if (!ok && r->resumed && !r->retried && !r->stopped) {   // the session could not be continued (gone, or refused): once more, the long way
@@ -507,6 +515,7 @@ static void finish(AIRun *r, int code) {
     }
     NSMutableDictionary *t = [@{@"q": r->question} mutableCopy];
     if (answer.length) t[@"a"] = answer;
+    if (r->notes.count) t[@"notes"] = [r->notes copy];
     if (!ok) {
         NSString *who = r->kind == H_CUSTOM ? @"ai.command" : @(NAMES[r->kind]);
         NSString *said = tidy(r->err).length ? tidy(r->err) : tidy(r->stray);
@@ -626,10 +635,11 @@ static int cli(int argc, const char **argv) {
     for (int i = 0; i <= H_CUSTOM; i++) if (!strcmp(argv[1], NAMES[i])) r->kind = i;
     if (r->kind == H_NONE) { fprintf(stderr, "rayfast: no harness '%s'\n", argv[1]); return 2; }
     r->text = [NSMutableString string]; r->err = [NSMutableString string]; r->stray = [NSMutableString string]; r->line = [NSMutableData data];
+    r->notes = [NSMutableArray array];
     BOOL done = NO; char buf[7]; size_t n;   // small, odd-sized reads: events and characters split across chunks, as from a pipe
     while ((n = fread(buf, 1, sizeof buf, stdin)) > 0) if (feed(r, [NSData dataWithBytes:buf length:n])) done = YES;
     if (r->kind == H_CUSTOM && r->line.length) feed(r, [NSData data]);
-    if (r->pending.length && !r->text.length) [r->text setString:r->pending];
+    for (NSString *nt in r->notes) printf("note: %s\n", nt.UTF8String);
     printf("session: %s\ndone: %s\nstatus: %s\nerror: %s\nstray: %s\ntext: %s\n", (r->session ?: @"-").UTF8String, done ? "yes" : "no",
            (r->status ?: @"-").UTF8String, r->err.length ? tidy(r->err).UTF8String : "-", r->stray.length ? tidy(r->stray).UTF8String : "-", r->text.UTF8String);
     return 0;

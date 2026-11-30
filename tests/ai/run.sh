@@ -101,11 +101,15 @@ check "the question after a failure starts a fresh session with the transcript, 
 touch $T/narrate; rf_snap "@same|q=look it up|enter" >/dev/null; sleep 0.6; s=$(rf_snap "@same")
 check "waiting: a spinner under the question, nothing said yet, esc as the only key shown" '[[ $s == *"| [bubble] look it up"$'"'"'\n~ \n'"'"'* && $s == *"esc Stop"* && $s != *"↩ Ask"* && $s != *"New Chat"* ]]'
 sleep 1; s=$(rf_snap "@same")
-check "what the harness says before it looks something up is a note beside the spinner" '[[ $s == *$'"'"'\n~ Checking the latest figures.\n'"'"'* && $s != *"| [p] Checking"* ]]'
+check "what the harness says before it looks something up shows at once, the spinner still turning under it" '[[ $s == *"| [bubble] look it up"$'"'"'\n'"'"'"| [p] Checking the latest figures.⏎Then I will answer."$'"'"'\n~ \n'"'"'* ]]'
 sleep 1; s=$(rf_snap "@same")
-check "…and so is a web search" '[[ $s == *$'"'"'\n~ Searching the web\n'"'"'* ]]'
+check "a web search is named beside the spinner" '[[ $s == *$'"'"'\n~ Searching the web\n'"'"'* ]]'
 settled
-check "only its last message is the answer" '[[ $s == *"| [bubble] look it up"$'"'"'\n| [p] Answer '"'"'* && $s != *"Checking the latest"* ]]'
+check "it stays above the answer, dimmed" '[[ $s == *"| [bubble] look it up"$'"'"'\n'"'"'"| [dim] Checking the latest figures.⏎Then I will answer."$'"'"'\n| [p] Answer '"'"'* ]]'
+rf_snap "@same|key=cmd+shift+c" >/dev/null
+check "…and is not part of what is copied" '[[ "$(pb)" == "Answer **"<->"** from codex." ]]'
+ask "and after that"
+check "…or of the conversation sent back" '[[ "$(last codex)" != *"Checking the latest"* ]]'
 rm $T/narrate
 
 # what is on disk is the conversation: another process (as after the respawn) shows it, and another harness can carry it on

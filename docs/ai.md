@@ -67,8 +67,9 @@ ai.command = ollama run llama3
 
 ### Follow-ups
 
-`codex` sends whole messages, not a stream, and often says what it is about to do before it does it. Only its last
-message is the answer; the earlier ones are shown beside the spinner as they come.
+`codex` sends whole messages, not a stream, and often says what it is about to do before it does it ("I'll check the
+current officeholder."). That line shows as soon as it comes, so you can see it working. Once the answer is in, it
+stays above it in dimmer text: only the last message is the answer that is copied, pasted and carried into follow-ups.
 
 A follow-up continues the harness's own session where it has one (`codex exec resume`, `claude --resume`,
 `gemini --resume latest`, `opencode run -s`), so the harness sees only the new question. rayfast keeps the session's
