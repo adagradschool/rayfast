@@ -829,6 +829,7 @@ static NSString *masked(NSString *s) { return gSecure ? [@"" stringByPaddingToLe
     BOOL dig; NSString *fileNote; NSTask *dgTask; NSFileHandle *dgIn;                                     // DigUp provider
     BOOL setupMode; NSTask *installTask; NSString *setupNote;                                            // DigUp setup
     View *view; int respawnGen;                                                                          // a module's view (rf.h)
+    TextDoc *doc; NSString *docSrc, *opened;                                                             // a text view's text, laid out (text.m)
     double lastScan;
 }
 - (BOOL)handleKey:(NSEvent *)e;
@@ -840,6 +841,7 @@ static NSString *masked(NSString *s) { return gSecure ? [@"" stringByPaddingToLe
 - (void)scanApps;
 - (void)closeView;
 - (void)scheduleRespawn;
+- (void)scrollText:(CGFloat)dy;
 @end
 static R *gR;
 static int gBusy;   // modules' work in flight (uiBusy): no respawn meanwhile
@@ -987,7 +989,7 @@ static void needsRender(void) {
 @implementation ListView
 - (BOOL)isFlipped { return YES; }
 - (CGFloat)yOf:(int)idx { CGFloat y = 6; for (int i = 0; i < idx; i++) y += rowHeight(gR->rows[i]); return y; }
-- (CGFloat)contentHeight { return [self yOf:(int)gR->rows.count] + 6; }
+- (CGFloat)contentHeight { return gR->doc ? gR->doc.height : [self yOf:(int)gR->rows.count] + 6; }
 - (void)reveal {
     if (gR->sel < 0 || gR->sel >= (int)gR->rows.count) { off = 0; return; }
     CGFloat y = [self yOf:gR->sel], h = rowHeight(gR->rows[gR->sel]), vh = self.bounds.size.height;
@@ -1002,6 +1004,7 @@ static void needsRender(void) {
 }
 - (void)drawContent {
     [gIconSlots removeAllObjects];
+    if (gR->doc) { [gR->doc drawAt:off height:self.bounds.size.height]; return; }
     NSDictionary *hdr = attrs(12, NSFontWeightMedium, NSColor.secondaryLabelColor);
     NSDictionary *ttl = attrs(14, NSFontWeightRegular, NSColor.labelColor);
     NSDictionary *sub = attrs(13, NSFontWeightRegular, NSColor.secondaryLabelColor);
@@ -1083,6 +1086,7 @@ static void needsRender(void) {
     }
 }
 - (void)clickAt:(NSPoint)p {
+    if (gR->doc) { NSString *u = [gR->doc linkAt:NSMakePoint(p.x, p.y + off)]; if (u) uiOpenURL(u); return; }
     CGFloat y = 6 - off;
     for (int i = 0; i < (int)gR->rows.count; i++) {
         CGFloat h = rowHeight(gR->rows[i]);
@@ -1114,6 +1118,16 @@ static void needsRender(void) {
     if (gR->recording) {
         x = drawKeycap(@"esc", x, mid) - 6; x = drawLabelRTL(@"Cancel", dim, x, mid) - 12;
         x = drawKeycap(@"⌫", x, mid) - 6; drawLabelRTL(@"Remove Hotkey", dim, x, mid);
+        return;
+    }
+    if (gR->doc) {   // a text view: its two actions, no rows
+        View *v = gR->view;
+        if (v->altVerb) {
+            x = drawKeycap(@"↩", x, mid) - 3; x = drawKeycap(@"⌘", x, mid) - 6;
+            x = drawLabelRTL(v->altVerb, dim, x, mid) - 10;
+            [[NSColor.labelColor colorWithAlphaComponent:0.15] setFill]; NSRectFillUsingOperation(NSMakeRect(x, mid - 7, 1, 14), NSCompositingOperationSourceOver); x -= 10;
+        }
+        if (v->verb) { x = drawKeycap(@"↩", x, mid) - 6; drawLabelRTL(v->verb, lbl, x, mid); }
         return;
     }
     if (!it) return;
@@ -1235,6 +1249,22 @@ static void scanDir(NSMutableArray *out, NSMutableSet *seen, const char *dir, in
         if ([p isEqual:@"cmdenter"]) [self activateAlt];
         if ([p isEqual:@"esc"]) [self back];
         if ([p isEqual:@"tab"] && fileMode) [self switchProvider];
+        if ([p isEqual:@"pagedown"]) [self scrollText:list.bounds.size.height - 40];
+        if ([p isEqual:@"pageup"]) [self scrollText:-(list.bounds.size.height - 40)];
+        if ([p hasPrefix:@"text="]) {   // a text view on a Markdown file: ↩ appends what was typed, ⌘N empties the file
+            NSString *f = [p substringFromIndex:5];
+            View *v = [View new]; v->placeholder = @"Type…"; v->hint = @"text view"; v->verb = @"Send"; v->altVerb = @"Send Loudly";
+            v->text = ^{ return [NSString stringWithContentsOfFile:f encoding:NSUTF8StringEncoding error:nil]; };
+            v->submit = ^(NSString *typed, BOOL alt) {
+                NSString *was = [NSString stringWithContentsOfFile:f encoding:NSUTF8StringEncoding error:nil] ?: @"";
+                [[was stringByAppendingFormat:@"\n\n> %@\n", alt ? typed.uppercaseString : typed] writeToFile:f atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                uiSetQuery(@"");
+            };
+            v->keys = @{@"cmd+n": ^{ [@"" writeToFile:f atomically:YES encoding:NSUTF8StringEncoding error:nil]; uiRefresh(); }};
+            [self pushView:v];
+        }
+        if ([p isEqual:@"refresh"]) uiRefresh();
+        if ([p hasPrefix:@"click="]) { NSArray *xy = [[p substringFromIndex:6] componentsSeparatedByString:@","]; if (xy.count == 2) [list clickAt:NSMakePoint([xy[0] doubleValue], [xy[1] doubleValue])]; }
         if ([p hasPrefix:@"q="]) { field.stringValue = [p substringFromIndex:2]; [self refresh]; }   // type, staying in file mode
         if ([p hasPrefix:@"cmd="]) uiRunCommand([p substringFromIndex:4]);   // as if its hotkey was pressed
         if ([p hasPrefix:@"key="]) { UInt32 k, m; if (parseCombo([p substringFromIndex:4], &k, &m)) [self rowKey:k mods:m]; }   // a row's Cmd->keys
@@ -1249,6 +1279,13 @@ static void scanDir(NSMutableArray *out, NSMutableSet *seen, const char *dir, in
         if (it->cmd && it->cmd->cid) [txt appendFormat:@" {%@}", it->cmd->cid];
         [txt appendString:@"\n"];
     }
+    if (doc) {   // a text view: its blocks ("| [p] …"), how far it is scrolled, its ↩ actions
+        for (NSString *l in [doc.plain componentsSeparatedByString:@"\n"]) if (l.length) [txt appendFormat:@"| %@\n", l];
+        [txt appendFormat:@"^ %d of %d\n", (int)list->off, (int)MAX(0, doc.height - list.bounds.size.height)];
+        if (view->verb) [txt appendFormat:@"↩ %@\n", view->verb];
+        if (view->altVerb) [txt appendFormat:@"⌘↩ %@\n", view->altVerb];
+    }
+    if (opened) { [txt appendFormat:@"@ %@\n", opened]; opened = nil; }
     if (view && view->hint) [txt appendFormat:@"= %@\n", view->hint];
     [txt writeToFile:[snapBase stringByAppendingString:@".txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
     if ([parts containsObject:@"nopng"]) return;
@@ -1461,10 +1498,11 @@ static void drawView(NSView *v, CGContextRef c) {
     gPlaceholder = v->placeholder ?: gPlaceholder;
     field.stringValue = @"";
     [self refresh];
+    if (doc) { list->off = MAX(0, doc.height - list.bounds.size.height); [self redraw]; }   // a text view opens at its end, where the latest is
 }
 - (void)closeView {
     if (!view) return;
-    View *v = view; view = nil; gSecure = NO;
+    View *v = view; view = nil; gSecure = NO; doc = nil; docSrc = nil;
     gPlaceholder = @"Search for apps and conversions…";
     if (v->closed) v->closed();
 }
@@ -1495,6 +1533,21 @@ static void drawView(NSView *v, CGContextRef c) {
         [self redraw];
         return;
     }
+    if (view && view->text) {
+        // Typing must not move the text, and neither must new text below what is being read: the offset is kept, and
+        // only a view already at its end follows the end.
+        NSString *s = view->text() ?: @"";
+        CGFloat vh = list.bounds.size.height;
+        if (!doc || ![s isEqual:docSrc]) {
+            BOOL atEnd = doc && list->off >= doc.height - vh - 2;
+            doc = [TextDoc docWithMarkdown:s width:W reusing:doc]; docSrc = [s copy];
+            list->off = atEnd ? MAX(0, doc.height - vh) : MAX(0, MIN(list->off, doc.height - vh));
+        }
+        rows = @[]; sel = -1;
+        [self redraw];
+        return;
+    }
+    doc = nil; docSrc = nil;
     if (view) {
         NSArray<Cmd *> *cs = view->rows ? view->rows(trim(q)) : nil;
         [out addObject:mkItem(K_HEADER, view->title ?: @"", nil, nil, nil)];
@@ -1893,7 +1946,13 @@ static NSString *digupWhere(NSDictionary *h) {
 - (void)openConfig { [self hide]; [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:cfgPath()]]; }
 - (void)quit { [NSApp terminate:nil]; }
 
+- (void)scrollText:(CGFloat)dy {
+    if (!doc) return;
+    list->off = MAX(0, MIN(list->off + dy, doc.height - list.bounds.size.height));
+    [self redraw];
+}
 - (void)activateSelected {
+    if (doc) { if (view->submit) view->submit(trim(field.stringValue), NO); return; }
     if (sel < 0 || sel >= (int)rows.count) return;
     Item *it = rows[sel];
     switch (it->kind) {
@@ -1911,6 +1970,7 @@ static NSString *digupWhere(NSDictionary *h) {
 }
 // ⌘↩: a module row's second action, or Show in Finder for a file
 - (void)activateAlt {
+    if (doc) { if (view->submit && view->altVerb) view->submit(trim(field.stringValue), YES); return; }
     Cmd *c = sel >= 0 && sel < (int)rows.count ? rows[sel]->cmd : nil;
     if (!c) [self revealSelected];
     else if (c->altVerb && c->run) c->run(YES);
@@ -1923,6 +1983,7 @@ static NSString *digupWhere(NSDictionary *h) {
     else [self hide];
 }
 - (void)moveSel:(int)d {
+    if (doc) { [self scrollText:d * 40]; return; }
     int n = (int)rows.count;
     if (!n || sel < 0) return;
     int i = sel;
@@ -1970,6 +2031,10 @@ static NSString *digupWhere(NSDictionary *h) {
 }
 // a module row's own shortcut (Cmd->keys); the row's position stays selected across the uiRefresh() it triggers
 - (BOOL)rowKey:(UInt32)k mods:(UInt32)mods {
+    for (NSString *combo in doc ? view->keys : nil) {   // a text view's own shortcuts
+        UInt32 ck, cm;
+        if (parseCombo(combo, &ck, &cm) && ck == k && cm == mods) { view->keys[combo](); return YES; }
+    }
     Cmd *c = sel >= 0 && sel < (int)rows.count ? rows[sel]->cmd : nil;
     if (!c) return NO;   // an app row, a conversion, or no rows at all: c->keys on nil is a crash
     for (NSString *combo in c->keys) {
@@ -1995,8 +2060,12 @@ static NSString *digupWhere(NSDictionary *h) {
     case 36: case 76: if (m == NSEventModifierFlagCommand) [self activateAlt]; else [self activateSelected]; return YES;
     case 51: if ((fileMode || view) && !setupMode && !m && !field.stringValue.length) { [self back]; return YES; } break;
     case 48: if (fileMode && !m) { [self switchProvider]; return YES; } break;   // ⇥ switches file search provider
-    case 125: [self moveSel:1]; return YES;
-    case 126: [self moveSel:-1]; return YES;
+    case 125: if (doc && m == NSEventModifierFlagCommand) { [self scrollText:1e9]; return YES; } [self moveSel:1]; return YES;
+    case 126: if (doc && m == NSEventModifierFlagCommand) { [self scrollText:-1e9]; return YES; } [self moveSel:-1]; return YES;
+    case 121: if (doc) { [self scrollText:list.bounds.size.height - 40]; return YES; } break;    // page down
+    case 116: if (doc) { [self scrollText:-(list.bounds.size.height - 40)]; return YES; } break; // page up
+    case 119: if (doc) { [self scrollText:1e9]; return YES; } break;                             // end
+    case 115: if (doc) { [self scrollText:-1e9]; return YES; } break;                            // home
     }
     if (m == NSEventModifierFlagControl && e.keyCode == 45) { [self moveSel:1]; return YES; }
     if (m == NSEventModifierFlagControl && e.keyCode == 35) { [self moveSel:-1]; return YES; }
@@ -2059,6 +2128,15 @@ NSPasteboard *rfPasteboard(void) { return getenv("RF_PASTEBOARD") ? [NSPasteboar
 void uiHide(void) { [gR hide]; }
 void uiPush(View *v) { [gR pushView:v]; }
 void uiPop(void) { if (gR->view) { [gR closeView]; [gR refresh]; } }
+void uiSetQuery(NSString *q) { if (!gR || gR->recording) return; gR->field.stringValue = q ?: @""; [gR refresh]; }
+void uiOpenURL(NSString *url) {
+    NSURL *u = [NSURL URLWithString:url];
+    // The text may be a model's: a click opens web pages and mail drafts only, never file: or an app's own URL scheme.
+    if (!u || ![@[@"http", @"https", @"mailto"] containsObject:u.scheme.lowercaseString ?: @""]) return;
+    if (getenv("RF_NOOPEN")) { gR->opened = url; return; }
+    [gR hide];
+    [NSWorkspace.sharedWorkspace openURL:u];
+}
 // Rows changed under the user (async results, a row acted): the selection stays where it was, never jumps to row 1,
 // so a second ↩ cannot land on a row they did not choose.
 void uiRefresh(void) {

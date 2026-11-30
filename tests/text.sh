@@ -1,0 +1,93 @@
+#!/bin/zsh
+# The text pane (View->text in rf.h, text.m): Markdown blocks, scrolling, following the end, ↩, shortcuts, link clicks.
+# Driven through the snapshot hook's `text=<file>` step, which opens a text view on a Markdown file.
+cd ${0:A:h:h}
+source tests/mod.sh
+bad=0; check() { if eval "$2"; then print "ok   $1"; else print "FAIL $1"; bad=1; fi }
+export RF_NOOPEN=1
+rf_dirs; md=$RF_T/doc.md
+cat > $md <<'EOF'
+> a question with `code`
+
+# Title
+
+Use **`du`** and *find*, ***both***, ~~neither~~; snake_case_name and 2*3*4 stay, \*escaped\* too.
+A [link](https://example.com/docs) and a bare https://example.org/a_b.
+
+1. one
+2. two
+   continued
+- bullet
+  - nested
+
+```sh
+du -sh ~/* | sort -rh
+```
+
+| Tool | Use |
+|---|---|
+| `du` | **folders** |
+
+---
+
+A closing paragraph.
+
+And one more.
+
+### Unfinished **bold
+EOF
+rf_start
+s=$(rf_snap "|text=$md")
+check "quote, with inline code unwrapped" '[[ $s == *"| [quote] a question with code"* ]]'
+check "heading" '[[ $s == *"| [h1] Title"* ]]'
+check "bold, italic, strike lose their marks" '[[ $s == *"| [p] Use du and find, both, neither; "* ]]'
+check "snake_case, 2*3*4 and escapes are literal" '[[ $s == *"snake_case_name and 2*3*4 stay, *escaped* too."* ]]'
+check "links keep their target; a bare URL is a link without its full stop" '[[ $s == *"A link <https://example.com/docs> and a bare https://example.org/a_b."* ]]'
+check "numbered items, with a continuation line" '[[ $s == *"| [li] 1. one"* && $s == *"| [li] 2. two⏎continued"* ]]'
+check "bullets nest" '[[ $s == *"| [li] • bullet"* && $s == *"| [li1] • nested"* ]]'
+check "fenced code is verbatim" '[[ $s == *"| [code] du -sh ~/* | sort -rh"* ]]'
+check "table: header and rows, separator dropped" '[[ $s == *"| [table] Tool | Use⏎du | folders"* ]]'
+check "rule" '[[ $s == *"| [hr]"* ]]'
+check "an unclosed ** is shown as typed" '[[ $s == *"| [h3] Unfinished **bold"* ]]'
+check "footer: both actions and the hint" '[[ $s == *"↩ Send"* && $s == *"⌘↩ Send Loudly"* && $s == *"= text view"* ]]'
+check "no rows" '[[ $s != *$'"'"'\n> '"'"'* ]]'
+
+end=${${(M)${(f)s}:#\^ *}##* of }
+check "opens at its end" '[[ $end -gt 0 && $s == *"^ $end of $end"* ]]'
+check "↑ scrolls up one step" '[[ "$(rf_snap "@same|up")" == *"^ $((end - 40)) of $end"* ]]'
+check "typing does not move the text" '[[ "$(rf_snap "@same|q=hello")" == *"^ $((end - 40)) of $end"* ]]'
+check "page up stops at the top" '[[ "$(rf_snap "@same|pageup|pageup|pageup")" == *"^ 0 of $end"* ]]'
+
+# links (pane coordinates): the labelled link sits on the paragraph's second line
+hit() { rf_snap "@same|click=$1" | grep '^@ '; }
+found=""; for yy in {90..160..4}; do for xx in {30..80..6}; do r=$(hit $xx,$yy); [[ -n $r ]] && { found=$r; break 2; }; done; done
+check "a click on a link opens it" '[[ $found == "@ https://example.com/docs" ]]'
+check "a click on plain text opens nothing" '[[ -z "$(hit 300,40)" ]]'
+# the same spot, three targets: only the web one opens (the text may be a model's)
+at() { print -r -- "[here]($1)" > $RF_T/link.md; rf_snap "|text=$RF_T/link.md|click=34,24" | grep '^@ '; }
+check "a web link at that spot opens" '[[ "$(at https://example.com/x)" == "@ https://example.com/x" ]]'
+check "a file: link there does not" '[[ -z "$(at file:///etc/passwd)" ]]'
+check "an app's URL scheme there does not" '[[ -z "$(at slack://open)" ]]'
+rf_snap "|text=$md" >/dev/null
+
+# growth: a view at its end follows it, a view scrolled up stays put
+rf_snap "@same|pagedown|pagedown|pagedown" >/dev/null
+print "\nmore\n\nand more\n\nand more\n\nand more" >> $md
+s=$(rf_snap "@same|refresh"); end2=${${(M)${(f)s}:#\^ *}##* of }
+check "new text at the end is followed" '[[ $end2 -gt $end && $s == *"^ $end2 of $end2"* ]]'
+rf_snap "@same|up|up" >/dev/null
+print "\nlater\n\nlater still" >> $md
+s=$(rf_snap "@same|refresh"); end3=${${(M)${(f)s}:#\^ *}##* of }
+check "…but not while reading further up" '[[ $end3 -gt $end2 && $s == *"^ $((end2 - 80)) of $end3"* ]]'
+
+s=$(rf_snap "@same|q=  next question |enter")
+check "↩ hands the trimmed query to the view, which clears it" '[[ $s == "?  [Type…]"* && $s == *"| [quote] next question"* ]]'
+check "⌘↩ is the second action" '[[ "$(rf_snap "@same|q=again|cmdenter")" == *"| [quote] AGAIN"* ]]'
+s=$(rf_snap "@same|key=cmd+n")
+check "the view's own shortcut runs" '[[ $s != *"| ["* && $s == *"^ 0 of 0"* ]]'
+check "esc leaves the view" '[[ "$(rf_snap "@same|esc")" == *"# Suggestions"* ]]'
+
+print '```\nstill arriving' > $md
+check "a fence with no end yet is already code" '[[ "$(rf_snap "|text=$md")" == *"| [code] still arriving"* ]]'
+rf_stop
+exit $bad
