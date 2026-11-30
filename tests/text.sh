@@ -49,7 +49,7 @@ check "fenced code is verbatim" '[[ $s == *"| [code] du -sh ~/* | sort -rh"* ]]'
 check "table: header and rows, separator dropped" '[[ $s == *"| [table] Tool | Use⏎du | folders"* ]]'
 check "rule" '[[ $s == *"| [hr]"* ]]'
 check "an unclosed ** is shown as typed" '[[ $s == *"| [h3] Unfinished **bold"* ]]'
-check "footer: both actions and the hint" '[[ $s == *"↩ Send"* && $s == *"⌘↩ Send Loudly"* && $s == *"= text view"* ]]'
+check "footer: both actions, the shortcut it lists, and the hint" '[[ $s == *"↩ Send"*"⌘↩ Send Loudly"*"⌘N Clear"*"= text view"* ]]'
 check "no rows" '[[ $s != *$'"'"'\n> '"'"'* ]]'
 
 end=${${(M)${(f)s}:#\^ *}##* of }
@@ -86,6 +86,29 @@ check "⌘↩ is the second action" '[[ "$(rf_snap "@same|q=again|cmdenter")" ==
 s=$(rf_snap "@same|key=cmd+n")
 check "the view's own shortcut runs" '[[ $s != *"| ["* && $s == *"^ 0 of 0"* ]]'
 check "esc leaves the view" '[[ "$(rf_snap "@same|esc")" == *"# Suggestions"* ]]'
+
+# what a view can say beyond Markdown: bubbles (what the reader said), a centred note, an aside; and that more is coming
+print -r -- $'::: center\n**Nothing yet.**\nAsk something.\n:::' > $md
+check "a centred note" '[[ "$(rf_snap "|text=$md")" == *"| [center] Nothing yet.⏎Ask something."* ]]'
+{ print -r -- $'::: bubble\nfirst *question*\n:::\n'; for i in {1..30}; do print "Paragraph $i of the first answer.\n"; done; print -r -- $'::: bubble\nsecond question\n:::\n\nA short answer.\n\n::: dim\nStopped.\n:::'; } > $md
+s=$(rf_snap "|text=$md"); at=${${${(M)${(f)s}:#\^ *}#\^ }% of *}; of=${${(M)${(f)s}:#\^ *}##* of }
+check "bubbles and asides are blocks of their own" '[[ $s == *"| [bubble] first question"* && $s == *"| [bubble] second question"$'"'"'\n'"'"'"| [p] A short answer."$'"'"'\n'"'"'"| [dim] Stopped."* ]]'
+check "the view opens with the last bubble at its top, with room below it to stay there" '[[ $at -gt 800 && $at == $of ]]'
+print "\nmore of the answer\n\nand more" >> $md
+check "text arriving under the bubble does not move it" '[[ "$(rf_snap "@same|refresh")" == *"^ $at of $at"* ]]'
+for i in {1..30}; do print "\nline $i"; done >> $md
+s=$(rf_snap "@same|refresh")
+check "…nor does an answer that outgrows the view" '[[ $s == *"^ $at of "* && ${${(M)${(f)s}:#\^ *}##* of } -gt $at ]]'
+check "scrolled down to the end, it is followed again" '[[ "$(rf_snap "@same|pagedown|pagedown|pagedown|pagedown"; print "\nlast" >> $md; rf_snap "@same|refresh")" == *"| [p] last"*"^ "(<->)" of "(<->)* ]] && s=$(rf_snap "@same") && [[ ${${${(M)${(f)s}:#\^ *}#\^ }% of *} == ${${(M)${(f)s}:#\^ *}##* of } ]]'
+print -r -- $'::: bubble\nq\n:::' > $md; of0=${${(M)${(f)"$(rf_snap "|text=$md")"}:#\^ *}##* of }
+print -n "" > $md.busy; s=$(rf_snap "|text=$md")
+check "busy: a spinner under the last block, with nothing beside it" '[[ $s == *"| [bubble] q"$'"'"'\n~ \n'"'"'* ]]'
+print "Searching the web" > $md.busy
+check "…or with what is going on" '[[ "$(rf_snap "@same|refresh")" == *$'"'"'\n~ Searching the web\n'"'"'* ]]'
+rm $md.busy
+check "…gone when the text is complete" '[[ "$(rf_snap "@same|refresh")" != *$'"'"'\n~ '"'"'* ]]'
+print -r -- $'| | |\n|---|---|\n| Took office | 2022 |\n| Term | 5 years |' > $md
+check "a table whose header is blank has no header row" '[[ "$(rf_snap "|text=$md")" == *"| [table] Took office | 2022⏎Term | 5 years"* ]]'
 
 print '```\nstill arriving' > $md
 check "a fence with no end yet is already code" '[[ "$(rf_snap "|text=$md")" == *"| [code] still arriving"* ]]'

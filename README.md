@@ -121,7 +121,8 @@ with `RF_MODULE` and hands the launcher rows (`Cmd`) for a root query, or a whol
 config), and `<module>.<name> = value` config lines are that module's settings. The interface is in `rf.h`.
 
 **Text views.** A module's view can show text in place of rows: Markdown (headings, emphasis, code, lists, quotes,
-tables, links), wrapped and scrollable, with `↩` handed to the module. `text.m` lays it out block by block and
+tables, links), wrapped and scrollable, with `↩` handed to the module, a spinner while more is coming (a layer the
+render server turns, so nothing repaints) and its own keys in the footer. `text.m` lays it out block by block and
 paints the blocks in view into the same grayscale surface as everything else, so there is no `NSTextView` and no
 TextKit; with a page of text on screen the window is at ~13 MiB. Ask AI is built on it.
 

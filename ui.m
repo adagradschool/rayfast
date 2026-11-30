@@ -829,7 +829,7 @@ static NSString *masked(NSString *s) { return gSecure ? [@"" stringByPaddingToLe
     BOOL dig; NSString *fileNote; NSTask *dgTask; NSFileHandle *dgIn;                                     // DigUp provider
     BOOL setupMode; NSTask *installTask; NSString *setupNote;                                            // DigUp setup
     View *view; int respawnGen;                                                                          // a module's view (rf.h)
-    TextDoc *doc; NSString *docSrc, *opened;                                                             // a text view's text, laid out (text.m)
+    TextDoc *doc; NSString *docSrc, *opened; CGFloat textH; CAShapeLayer *spin;                          // a text view's text, laid out (text.m)
     double lastScan;
 }
 - (BOOL)handleKey:(NSEvent *)e;
@@ -842,6 +842,8 @@ static NSString *masked(NSString *s) { return gSecure ? [@"" stringByPaddingToLe
 - (void)closeView;
 - (void)scheduleRespawn;
 - (void)scrollText:(CGFloat)dy;
+- (CGFloat)textHeight;
+- (CGFloat)spinnerTop;
 @end
 static R *gR;
 static int gBusy;   // modules' work in flight (uiBusy): no respawn meanwhile
@@ -989,7 +991,7 @@ static void needsRender(void) {
 @implementation ListView
 - (BOOL)isFlipped { return YES; }
 - (CGFloat)yOf:(int)idx { CGFloat y = 6; for (int i = 0; i < idx; i++) y += rowHeight(gR->rows[i]); return y; }
-- (CGFloat)contentHeight { return gR->doc ? gR->doc.height : [self yOf:(int)gR->rows.count] + 6; }
+- (CGFloat)contentHeight { return gR->doc ? [gR textHeight] : [self yOf:(int)gR->rows.count] + 6; }
 - (void)reveal {
     if (gR->sel < 0 || gR->sel >= (int)gR->rows.count) { off = 0; return; }
     CGFloat y = [self yOf:gR->sel], h = rowHeight(gR->rows[gR->sel]), vh = self.bounds.size.height;
@@ -1004,7 +1006,13 @@ static void needsRender(void) {
 }
 - (void)drawContent {
     [gIconSlots removeAllObjects];
-    if (gR->doc) { [gR->doc drawAt:off height:self.bounds.size.height]; return; }
+    if (gR->doc) {
+        [gR->doc drawAt:off height:self.bounds.size.height];
+        if (gR->view->busy && gR->view->busyNote.length)   // beside the spinner (a layer of its own, placed in render)
+            [gR->view->busyNote drawWithRect:NSMakeRect(24 + 16 + 9, [gR spinnerTop] - 1, W - 48 - 25, 18) options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine
+                                  attributes:attrs(13, NSFontWeightRegular, NSColor.secondaryLabelColor)];
+        return;
+    }
     NSDictionary *hdr = attrs(12, NSFontWeightMedium, NSColor.secondaryLabelColor);
     NSDictionary *ttl = attrs(14, NSFontWeightRegular, NSColor.labelColor);
     NSDictionary *sub = attrs(13, NSFontWeightRegular, NSColor.secondaryLabelColor);
@@ -1120,8 +1128,17 @@ static void needsRender(void) {
         x = drawKeycap(@"⌫", x, mid) - 6; drawLabelRTL(@"Remove Hotkey", dim, x, mid);
         return;
     }
-    if (gR->doc) {   // a text view: its two actions, no rows
+    if (gR->doc) {   // a text view: ↩, ⌘↩ and the shortcuts it wants shown, no rows
         View *v = gR->view;
+        for (NSArray<NSString *> *a in v->more.reverseObjectEnumerator) {
+            if (a.count < 2) continue;
+            NSString *c = a[0]; NSUInteger k = 0;   // "⇧⌘C": one cap per modifier, one for the key
+            while (k < c.length - 1 && [@"⌃⌥⇧⌘" rangeOfString:[c substringWithRange:NSMakeRange(k, 1)]].location != NSNotFound) k++;
+            x = drawKeycap([c substringFromIndex:k], x, mid) - 3;
+            for (NSUInteger i = k; i-- > 0;) x = drawKeycap([c substringWithRange:NSMakeRange(i, 1)], x, mid) - 3;
+            x = drawLabelRTL(a[1], dim, x - 3, mid) - 10;
+            if (a != v->more.firstObject || v->verb || v->altVerb) { [[NSColor.labelColor colorWithAlphaComponent:0.15] setFill]; NSRectFillUsingOperation(NSMakeRect(x, mid - 7, 1, 14), NSCompositingOperationSourceOver); x -= 10; }
+        }
         if (v->altVerb) {
             x = drawKeycap(@"↩", x, mid) - 3; x = drawKeycap(@"⌘", x, mid) - 6;
             x = drawLabelRTL(v->altVerb, dim, x, mid) - 10;
@@ -1251,10 +1268,17 @@ static void scanDir(NSMutableArray *out, NSMutableSet *seen, const char *dir, in
         if ([p isEqual:@"tab"] && fileMode) [self switchProvider];
         if ([p isEqual:@"pagedown"]) [self scrollText:list.bounds.size.height - 40];
         if ([p isEqual:@"pageup"]) [self scrollText:-(list.bounds.size.height - 40)];
-        if ([p hasPrefix:@"text="]) {   // a text view on a Markdown file: ↩ appends what was typed, ⌘N empties the file
+        if ([p hasPrefix:@"text="]) {   // a text view on a Markdown file: ↩ appends what was typed, ⌘N empties the file, and while <file>.busy exists it is busy (the file's text beside the spinner)
             NSString *f = [p substringFromIndex:5];
             View *v = [View new]; v->placeholder = @"Type…"; v->hint = @"text view"; v->verb = @"Send"; v->altVerb = @"Send Loudly";
-            v->text = ^{ return [NSString stringWithContentsOfFile:f encoding:NSUTF8StringEncoding error:nil]; };
+            v->more = @[@[@"⌘N", @"Clear"]];
+            __weak View *wv = v;
+            v->text = ^{
+                NSString *note = [NSString stringWithContentsOfFile:[f stringByAppendingString:@".busy"] encoding:NSUTF8StringEncoding error:nil];
+                View *sv = wv;
+                if (sv) { sv->busy = note != nil; sv->busyNote = trim(note ?: @"").length ? trim(note) : nil; }
+                return [NSString stringWithContentsOfFile:f encoding:NSUTF8StringEncoding error:nil];
+            };
             v->submit = ^(NSString *typed, BOOL alt) {
                 NSString *was = [NSString stringWithContentsOfFile:f encoding:NSUTF8StringEncoding error:nil] ?: @"";
                 [[was stringByAppendingFormat:@"\n\n> %@\n", alt ? typed.uppercaseString : typed] writeToFile:f atomically:YES encoding:NSUTF8StringEncoding error:nil];
@@ -1281,9 +1305,11 @@ static void scanDir(NSMutableArray *out, NSMutableSet *seen, const char *dir, in
     }
     if (doc) {   // a text view: its blocks ("| [p] …"), how far it is scrolled, its ↩ actions
         for (NSString *l in [doc.plain componentsSeparatedByString:@"\n"]) if (l.length) [txt appendFormat:@"| %@\n", l];
-        [txt appendFormat:@"^ %d of %d\n", (int)list->off, (int)MAX(0, doc.height - list.bounds.size.height)];
+        if (view->busy) [txt appendFormat:@"~ %@\n", view->busyNote ?: @""];   // the spinner, and what is said beside it
+        [txt appendFormat:@"^ %d of %d\n", (int)list->off, (int)MAX(0, [self textHeight] - list.bounds.size.height)];
         if (view->verb) [txt appendFormat:@"↩ %@\n", view->verb];
         if (view->altVerb) [txt appendFormat:@"⌘↩ %@\n", view->altVerb];
+        for (NSArray<NSString *> *a in view->more) if (a.count >= 2) [txt appendFormat:@"%@ %@\n", a[0], a[1]];
     }
     if (opened) { [txt appendFormat:@"@ %@\n", opened]; opened = nil; }
     if (view && view->hint) [txt appendFormat:@"= %@\n", view->hint];
@@ -1302,6 +1328,10 @@ static void scanDir(NSMutableArray *out, NSMutableSet *seen, const char *dir, in
     CGContextScaleCTM(out, scale, scale);
     for (CALayer *l in [iconLayers arrayByAddingObject:logo]) if (!l.hidden && l.contents) CGContextDrawImage(out, l.frame, (__bridge CGImageRef)l.contents);
     if (!caret.hidden) { CGContextSetFillColorWithColor(out, caret.backgroundColor); CGContextFillRect(out, caret.frame); }
+    if (spin && !spin.hidden) {   // a still of the spinner
+        CGContextSetStrokeColorWithColor(out, spin.strokeColor); CGContextSetLineWidth(out, 2); CGContextSetLineCap(out, kCGLineCapRound);
+        CGContextAddArc(out, spin.position.x, spin.position.y, 6, 0, 1.5 * M_PI, 0); CGContextStrokePath(out);
+    }
     CGImageRef img = CGBitmapContextCreateImage(out);
     NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:img];
     [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:[snapBase stringByAppendingString:@".png"] atomically:YES];
@@ -1411,6 +1441,28 @@ static void drawView(NSView *v, CGContextRef c) {
         l.hidden = NO;
     }
     for (; n < iconLayers.count; n++) iconLayers[n].hidden = YES;
+    // The spinner is a layer turned by the render server, like the caret's blink: while it spins nothing is repainted.
+    BOOL spinning = doc && view->busy;
+    CGFloat st = spinning ? [self spinnerTop] : 0;
+    spinning = spinning && st >= 0 && st + 16 <= lf.size.height;
+    if (spinning && !spin) {
+        spin = [CAShapeLayer layer]; spin.bounds = CGRectMake(0, 0, 16, 16);
+        CGMutablePathRef arc = CGPathCreateMutable(); CGPathAddArc(arc, NULL, 8, 8, 6, 0, 1.5 * M_PI, false);
+        spin.path = arc; CGPathRelease(arc);
+        spin.fillColor = NULL; spin.lineWidth = 2; spin.lineCap = kCALineCapRound;
+        spin.actions = @{@"position": NSNull.null, @"hidden": NSNull.null, @"strokeColor": NSNull.null};
+        [canvas.layer addSublayer:spin];
+    }
+    spin.hidden = !spinning;
+    if (spinning) {
+        [panel.effectiveAppearance performAsCurrentDrawingAppearance:^{ spin.strokeColor = NSColor.secondaryLabelColor.CGColor; }];
+        spin.position = CGPointMake(lf.origin.x + 24 + 8, NSMaxY(lf) - st - 8);
+        if (![spin animationForKey:@"turn"]) {   // added once: adding it again on every render would restart the turn
+            CABasicAnimation *turn = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+            turn.fromValue = @0; turn.toValue = @(-2 * M_PI); turn.duration = 0.85; turn.repeatCount = HUGE_VALF; turn.removedOnCompletion = NO;
+            [spin addAnimation:turn forKey:@"turn"];
+        }
+    } else [spin removeAnimationForKey:@"turn"];
     BOOL showCaret = !recording && !field->sel.length;
     caret.hidden = !showCaret;
     if (showCaret) {
@@ -1498,7 +1550,7 @@ static void drawView(NSView *v, CGContextRef c) {
     gPlaceholder = v->placeholder ?: gPlaceholder;
     field.stringValue = @"";
     [self refresh];
-    if (doc) { list->off = MAX(0, doc.height - list.bounds.size.height); [self redraw]; }   // a text view opens at its end, where the latest is
+    if (doc) uiTextAnchor();   // a text view opens on the latest: its last bubble at the top, or its end
 }
 - (void)closeView {
     if (!view) return;
@@ -1539,11 +1591,11 @@ static void drawView(NSView *v, CGContextRef c) {
         NSString *s = view->text() ?: @"";
         CGFloat vh = list.bounds.size.height;
         if (view->placeholder) gPlaceholder = view->placeholder;   // a text view may change it as it goes ("Ask a follow-up…")
-        if (!doc || ![s isEqual:docSrc]) {
-            BOOL atEnd = doc && list->off >= doc.height - vh - 2;
-            doc = [TextDoc docWithMarkdown:s width:W reusing:doc]; docSrc = [s copy];
-            list->off = atEnd ? MAX(0, doc.height - vh) : MAX(0, MIN(list->off, doc.height - vh));
-        }
+        // (with a bubble at the top, "at its end" means scrolled down to it: an answer that outgrows the view is not chased)
+        BOOL atEnd = doc && list->off >= textH - vh - 2 && (doc.anchor < 0 || list->off > doc.anchor + 1);
+        if (!doc || ![s isEqual:docSrc]) { doc = [TextDoc docWithMarkdown:s width:W reusing:doc]; docSrc = [s copy]; }
+        textH = [self textHeight];
+        list->off = atEnd ? MAX(0, textH - vh) : MAX(0, MIN(list->off, textH - vh));
         rows = @[]; sel = -1;
         [self redraw];
         return;
@@ -1950,9 +2002,16 @@ static NSString *digupWhere(NSDictionary *h) {
 
 - (void)scrollText:(CGFloat)dy {
     if (!doc) return;
-    list->off = MAX(0, MIN(list->off + dy, doc.height - list.bounds.size.height));
+    list->off = MAX(0, MIN(list->off + dy, [self textHeight] - list.bounds.size.height));
     [self redraw];
 }
+// A text view's scrollable height: its text, room for the spinner while more is coming, and enough below the last
+// bubble for it to reach the top of the view.
+- (CGFloat)textHeight {
+    CGFloat h = doc.height + (view->busy ? 30 : 0);
+    return doc.anchor >= 0 ? MAX(h, doc.anchor + list.bounds.size.height) : h;
+}
+- (CGFloat)spinnerTop { return doc.height - 14 + (doc.height > 28 ? 12 : 0) - list->off; }   // in the view: under the last block
 - (void)activateSelected {
     if (doc) { if (view->submit) view->submit(trim(field.stringValue), NO); return; }
     if (sel < 0 || sel >= (int)rows.count) return;
@@ -2131,7 +2190,11 @@ void uiHide(void) { [gR hide]; }
 void uiPush(View *v) { [gR pushView:v]; }
 void uiPop(void) { if (gR->view) { [gR closeView]; [gR refresh]; } }
 void uiSetQuery(NSString *q) { if (!gR || gR->recording) return; gR->field.stringValue = q ?: @""; [gR refresh]; }
-void uiTextEnd(void) { [gR scrollText:1e9]; }
+void uiTextAnchor(void) {
+    if (!gR || !gR->doc) return;
+    gR->list->off = gR->doc.anchor >= 0 ? gR->doc.anchor : MAX(0, [gR textHeight] - gR->list.bounds.size.height);
+    [gR redraw];
+}
 void uiOpenURL(NSString *url) {
     NSURL *u = [NSURL URLWithString:url];
     // The text may be a model's: a click opens web pages and mail drafts only, never file: or an app's own URL scheme.

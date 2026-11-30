@@ -4,7 +4,10 @@
 #import "rf.h"
 #import <CoreText/CoreText.h>
 
-enum { B_PARA, B_HEAD, B_CODE, B_ITEM, B_QUOTE, B_RULE, B_TABLE };
+enum { B_PARA, B_HEAD, B_CODE, B_ITEM, B_QUOTE, B_RULE, B_TABLE, B_DIV };
+// "::: name" … ":::" (a fenced div, as in pandoc) is how a view says more than Markdown can: bubble = something the
+// reader said (right-aligned, on a tinted pill), center = a note in the middle of an empty view, dim = an aside.
+static BOOL isBubble(NSString *cls) { return [cls isEqual:@"bubble"]; }
 enum { S_BOLD = 1, S_ITAL = 2, S_CODE = 4, S_LINK = 8, S_STRIKE = 16 };
 static NSString *const RFLink = @"rfLink";   // the URL under a link's text (NSLinkAttributeName would restyle it)
 static const CGFloat PADX = 24, PADY = 14, BODY = 14;
@@ -132,6 +135,10 @@ static BOOL isRule(NSString *t) {
     return k >= 3;
 }
 static BOOL isFence(NSString *t) { return [t hasPrefix:@"```"] || [t hasPrefix:@"~~~"]; }
+static NSString *divClass(NSString *t) {   // "::: bubble" → "bubble"; nil for anything else (a lone ":::" ends one)
+    NSString *c = [t hasPrefix:@":::"] ? trim([t substringFromIndex:3]) : nil;
+    return [@[@"bubble", @"center", @"dim"] containsObject:c ?: @""] ? c : nil;
+}
 static int headLevel(NSString *t) {
     NSUInteger h = 0; while (h < t.length && h < 7 && [t characterAtIndex:h] == '#') h++;
     return h >= 1 && h <= 6 && (h == t.length || [t characterAtIndex:h] == ' ') ? (int)h : 0;
@@ -173,7 +180,7 @@ static BOOL isTableSep(NSString *t) {
 }
 static BOOL startsBlock(NSArray<NSString *> *L, NSUInteger i) {
     NSString *t = trim(L[i]);
-    return isFence(t) || headLevel(t) || isRule(t) || [t hasPrefix:@">"] || itemStart(L[i], NULL, NULL, NULL) ||
+    return isFence(t) || divClass(t) || headLevel(t) || isRule(t) || [t hasPrefix:@">"] || itemStart(L[i], NULL, NULL, NULL) ||
            ([t rangeOfString:@"|"].location != NSNotFound && i + 1 < L.count && isTableSep(trim(L[i + 1])));
 }
 static TBlock *mk(int kind, int level, NSString *src, NSString *marker) {
@@ -197,6 +204,14 @@ static NSArray<TBlock *> *parse(NSString *md) {
             }
             i++;
             [out addObject:mk(B_CODE, 0, [body componentsJoinedByString:@"\n"], nil)];
+            continue;
+        }
+        NSString *cls = divClass(t);
+        if (cls) {
+            NSMutableArray *body = [NSMutableArray array];
+            for (i++; i < n && ![trim(L[i]) isEqual:@":::"]; i++) [body addObject:trim(L[i])];
+            i++;
+            [out addObject:mk(B_DIV, 0, [body componentsJoinedByString:@"\n"], cls)];
             continue;
         }
         int h = headLevel(t);
@@ -265,6 +280,23 @@ static void layout(TBlock *b, CGFloat width) {
         b->x = PADX + 14; b->w = avail - 14;
         b->h = heightOf(b->str, b->w); break;
     case B_RULE: b->h = 1; break;
+    case B_DIV:
+        if (isBubble(b->marker)) {   // as wide as its text, up to three quarters of the pane, against the right edge
+            b->str = rich(b->src, BODY, NSFontWeightRegular, ink, 0);
+            CGFloat maxw = floor(avail * 0.76) - 28;
+            b->w = MIN(maxw, ceil([b->str boundingRectWithSize:NSMakeSize(maxw, 1e6) options:NSStringDrawingUsesLineFragmentOrigin].size.width) + 1);
+            b->x = PADX + avail - b->w - 14;
+            b->h = heightOf(b->str, b->w) + 18;
+        } else {
+            NSMutableAttributedString *m = [rich(b->src, [b->marker isEqual:@"center"] ? 13.5 : BODY, NSFontWeightRegular, dim, 0) mutableCopy];
+            if ([b->marker isEqual:@"center"]) {
+                NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new]; ps.alignment = NSTextAlignmentCenter; ps.lineSpacing = 7;
+                [m addAttribute:NSParagraphStyleAttributeName value:ps range:NSMakeRange(0, m.length)];
+                b->x = PADX + 70; b->w = avail - 140;
+            }
+            b->str = m; b->h = heightOf(m, b->w);
+        }
+        break;
     case B_TABLE: {
         NSArray<NSString *> *lines = [b->src componentsSeparatedByString:@"\n"];
         NSMutableArray *rows = [NSMutableArray array]; NSUInteger cols = 0;
@@ -275,6 +307,10 @@ static void layout(TBlock *b, CGFloat width) {
             cols = MAX(cols, row.count); [rows addObject:row];
         }
         if (!cols) { b->h = 0; break; }
+        // "| | |" as the header (a model's way to write a two-column list of facts): no header row at all
+        BOOL blank = YES; for (NSAttributedString *c in rows[0]) if (c.length) blank = NO;
+        b->level = blank && rows.count > 1;
+        if (b->level) [rows removeObjectAtIndex:0];
         // each column gets what its widest cell wants; when that is more than the pane has, the wide ones share what is left
         CGFloat want[cols], pad = 16, room = avail - cols * pad, sum = 0, fair = room / cols, over = 0, spare = room;
         for (NSUInteger c = 0; c < cols; c++) want[c] = 20;
@@ -300,7 +336,7 @@ static void layout(TBlock *b, CGFloat width) {
 
 @implementation TextDoc { NSArray<TBlock *> *blocks; CGFloat width; }
 + (TextDoc *)docWithMarkdown:(NSString *)md width:(CGFloat)w reusing:(TextDoc *)old {
-    TextDoc *d = [TextDoc new]; d->width = w;
+    TextDoc *d = [TextDoc new]; d->width = w; d->_anchor = -1;
     NSArray<TBlock *> *bs = parse(md ?: @"");
     NSMutableArray *out = [NSMutableArray array];
     // an answer grows at its end: every block but the last few is the one laid out last time, so keep it (and its height)
@@ -310,8 +346,12 @@ static void layout(TBlock *b, CGFloat width) {
         TBlock *b = bs[i], *o = same && i < old->blocks.count ? old->blocks[i] : nil, *prev = i ? out[i - 1] : nil;
         if (o && o->kind == b->kind && o->level == b->level && [o->src isEqual:b->src] && (o->marker == b->marker || [o->marker isEqual:b->marker])) b = o;
         else layout(b, w);
-        b->gap = !prev ? 0 : b->kind == B_HEAD ? 18 : (b->kind == B_ITEM && prev->kind == B_ITEM) ? 5 : 11;
-        h += b->gap + b->h;
+        BOOL bubble = b->kind == B_DIV && isBubble(b->marker);
+        b->gap = !prev ? (b->kind == B_DIV && [b->marker isEqual:@"center"] ? 104 : 0) : bubble ? 26
+               : prev->kind == B_DIV && isBubble(prev->marker) ? 16 : b->kind == B_HEAD ? 18 : (b->kind == B_ITEM && prev->kind == B_ITEM) ? 5 : 11;
+        h += b->gap;
+        if (bubble) d->_anchor = h - 2 * PADY;   // scrolled here, the bubble sits where the view's first block would (h runs PADY ahead of its top)
+        h += b->h;
         [out addObject:b];
     }
     d->blocks = out;
@@ -341,6 +381,13 @@ static void layout(TBlock *b, CGFloat width) {
             [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(PADX, y + 1, 3, b->h - 2) xRadius:1.5 yRadius:1.5] fill];
             [b->str drawWithRect:NSMakeRect(b->x, y, b->w, b->h) options:o];
             break;
+        case B_DIV:
+            if (isBubble(b->marker)) {
+                [[ink colorWithAlphaComponent:0.09] setFill];
+                [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(b->x - 14, y, b->w + 28, b->h) xRadius:15 yRadius:15] fill];
+                [b->str drawWithRect:NSMakeRect(b->x, y + 9, b->w, b->h - 18) options:o];
+            } else [b->str drawWithRect:NSMakeRect(b->x, y, b->w, b->h) options:o];
+            break;
         case B_RULE:
             [[ink colorWithAlphaComponent:0.14] setFill];
             NSRectFillUsingOperation(NSMakeRect(PADX, y, width - 2 * PADX, 1), NSCompositingOperationSourceOver);
@@ -349,8 +396,8 @@ static void layout(TBlock *b, CGFloat width) {
             CGFloat ry = y;
             for (NSUInteger r = 0; r < b->cells.count; r++) {
                 CGFloat rh = [b->rowH[r] doubleValue], cx = PADX;
-                if (r == 0) { [[ink colorWithAlphaComponent:0.05] setFill]; [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(PADX, ry, width - 2 * PADX, rh) xRadius:6 yRadius:6] fill]; }
-                else if (r > 1) { [[ink colorWithAlphaComponent:0.09] setFill]; NSRectFillUsingOperation(NSMakeRect(PADX, ry, width - 2 * PADX, 1), NSCompositingOperationSourceOver); }
+                if (r == 0 && !b->level) { [[ink colorWithAlphaComponent:0.05] setFill]; [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(PADX, ry, width - 2 * PADX, rh) xRadius:6 yRadius:6] fill]; }
+                else if (r > (b->level ? 0 : 1)) { [[ink colorWithAlphaComponent:0.09] setFill]; NSRectFillUsingOperation(NSMakeRect(PADX, ry, width - 2 * PADX, 1), NSCompositingOperationSourceOver); }
                 for (NSUInteger c = 0; c < b->cells[r].count; c++) {
                     CGFloat cw = [b->colW[c] doubleValue];
                     [b->cells[r][c] drawWithRect:NSMakeRect(cx + 8, ry + 6, cw, rh - 12) options:o];
@@ -372,7 +419,7 @@ static void layout(TBlock *b, CGFloat width) {
     for (TBlock *b in blocks) {
         y += b->gap;
         if (p.y < y) return nil;
-        if (p.y >= y + b->h || !b->str || b->kind == B_CODE) { y += b->h; continue; }
+        if (p.y >= y + b->h || !b->str || b->kind == B_CODE || (b->kind == B_DIV && isBubble(b->marker))) { y += b->h; continue; }
         if (p.x < b->x || p.x > b->x + b->w) return nil;
         CTFramesetterRef fs = CTFramesetterCreateWithAttributedString((__bridge CFAttributedStringRef)b->str);
         CGPathRef path = CGPathCreateWithRect(CGRectMake(0, 0, b->w, 1e6), NULL);
@@ -402,7 +449,7 @@ static void layout(TBlock *b, CGFloat width) {
     return nil;
 }
 // For tests: one line per block, "[p] text", "[h2] text", "[code] a⏎b", "[li] • text", "[quote] …", "[hr]", "[table] a | b⏎1 | 2",
-// with the styling gone (so "**x**" must read "x") and links as "text <url>".
+// "[bubble] …", "[center] …", "[dim] …", with the styling gone (so "**x**" must read "x") and links as "text <url>".
 - (NSString *)plain {
     NSMutableString *out = [NSMutableString string];
     NSString *(^flat)(NSAttributedString *) = ^NSString *(NSAttributedString *a) {
@@ -420,6 +467,7 @@ static void layout(TBlock *b, CGFloat width) {
         case B_ITEM: [out appendFormat:@"[li%@] %@ %@\n", b->level ? [NSString stringWithFormat:@"%d", b->level] : @"", b->marker, flat(b->str)]; break;
         case B_QUOTE: [out appendFormat:@"[quote] %@\n", flat(b->str)]; break;
         case B_RULE: [out appendString:@"[hr]\n"]; break;
+        case B_DIV: [out appendFormat:@"[%@] %@\n", b->marker, flat(b->str)]; break;
         case B_TABLE: {
             NSMutableArray *rows = [NSMutableArray array];
             for (NSArray *row in b->cells) { NSMutableArray *cs = [NSMutableArray array]; for (NSAttributedString *c in row) [cs addObject:flat(c)]; [rows addObject:[cs componentsJoinedByString:@" | "]]; }

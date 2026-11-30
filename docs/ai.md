@@ -18,8 +18,10 @@ the top of the empty launcher.
 | `↑` `↓`, page keys, `⌘↑` `⌘↓`, wheel | scroll |
 | click | open a link (web and mail links only) |
 
-The answer is shown as it arrives, as Markdown: headings, lists, tables, code. The chat follows the end of the answer
-unless you have scrolled up to read. One conversation is kept, in `~/Library/Application Support/rayfast/ai/`: it is
+Your question sits at the top of the view as a bubble and the answer fills in under it, as Markdown: headings, lists,
+tables, code. While it is on its way a spinner turns where it will appear, with what the harness is doing beside it
+when it says ("Searching the web"); the footer counts the seconds. A long answer is not chased: it stays where its
+first line is until you scroll. One conversation is kept, in `~/Library/Application Support/rayfast/ai/`: it is
 there the next time you open Ask AI, until `⌘N`. Hiding the launcher does not stop an answer in flight.
 
 ### Choosing the harness
@@ -64,6 +66,9 @@ ai.command = ollama run llama3
 ```
 
 ### Follow-ups
+
+`codex` sends whole messages, not a stream, and often says what it is about to do before it does it. Only its last
+message is the answer; the earlier ones are shown beside the spinner as they come.
 
 A follow-up continues the harness's own session where it has one (`codex exec resume`, `claude --resume`,
 `gemini --resume latest`, `opencode run -s`), so the harness sees only the new question. rayfast keeps the session's

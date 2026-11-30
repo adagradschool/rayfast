@@ -71,10 +71,16 @@ Cmd *mkCmd(NSString *cid, NSString *title, NSString *sub, NSString *glyph, void 
     // `code`, fenced code, lists, quotes, tables, links), wrapped; ↑ ↓, page keys and the wheel scroll it, a click opens a
     // link. It is asked for again on every keystroke and uiRefresh(), so return a kept string, not a fresh build. When it
     // grows while its end is in view, the view follows it.
+    // Beyond Markdown, "::: bubble" … ":::" is something the reader said (a right-aligned pill): the view opens with the
+    // last one at its top, as uiTextAnchor() scrolls it, so a question sits above its answer however long that gets.
+    // "::: center" is a note in the middle of an empty view and "::: dim" an aside.
     NSString *(^text)(void);
     void (^submit)(NSString *q, BOOL alt);  // ↩ (or ⌘↩ with alt = YES) on the trimmed query; uiSetQuery(@"") to clear it
     NSString *verb, *altVerb;               // footer labels for ↩ and ⌘↩ (no label: no such action shown)
     NSDictionary<NSString *, void (^)(void)> *keys;   // more shortcuts, by combo ("cmd+n", "escape"): checked before the launcher's own keys
+    NSArray<NSArray<NSString *> *> *more;   // which of those to show in the footer, after ↩ and ⌘↩: @[@[@"⌘N", @"New Chat"], …]
+    BOOL busy;                              // more text is on its way: a spinner turns under the last block, where it will appear
+    NSString *busyNote;                     // optional, beside the spinner: what is happening ("Searching the web")
 }
 @end
 
@@ -97,7 +103,7 @@ void uiPush(View *v);         // show a view (one level: pushing replaces the cu
 void uiPop(void);
 void uiRefresh(void);         // recompute the visible rows, or a text view's text (async results arrived)
 void uiSetQuery(NSString *q); // replace what is typed in the search box (a text view clears it after ↩)
-void uiTextEnd(void);         // scroll a text view to its end (the view's own ↩ added something there)
+void uiTextAnchor(void);      // scroll a text view so its last bubble is at the top (its end, without one): the view's own ↩ just added it
 void uiOpenURL(NSString *url);   // hide, then open in the default browser (tests: RF_NOOPEN=1 only records it in the snapshot)
 void uiBusy(int delta);       // +1 while work must outlive the launcher window (a running script): holds off the respawn; -1 when done
 BOOL uiRunCommand(NSString *cid);
@@ -107,6 +113,7 @@ int uiCli(int argc, const char **argv);
 @interface TextDoc : NSObject
 + (TextDoc *)docWithMarkdown:(NSString *)md width:(CGFloat)w reusing:(TextDoc *)old;   // old: the previous version of the same text, whose unchanged blocks are kept
 @property (readonly) CGFloat height;
+@property (readonly) CGFloat anchor;               // where to scroll to put the last "::: bubble" at the top, or -1 without one
 - (void)drawAt:(CGFloat)off height:(CGFloat)vh;   // into the current flipped context: the part from off to off + vh
 - (NSString *)linkAt:(NSPoint)p;                   // the URL under a point of the document, or nil
 - (NSString *)plain;                               // one line per block, for snapshots
