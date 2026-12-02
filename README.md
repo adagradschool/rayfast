@@ -39,7 +39,7 @@ rows records a global hotkey for it.
 | [Window management](docs/windows.md) | `left half`, `max`, `next display`…: halves, quarters, thirds, restore | `win.m` |
 | [Snippets and quicklinks](docs/snippets.md) | text you paste often, and links with a `{query}`, in two plain files | `snip.m` |
 | [System commands](docs/system.md) | sleep, lock, volume, quit and kill, emoji, `uuid`, `base64`, `battery`… | `sys.m` |
-| [Ask AI](docs/ai.md) | a conversation with `codex`, `claude`, `gemini`, `opencode` or a command of yours, with follow-ups | `ai.m` |
+| [Ask AI](docs/ai.md) | a conversation with `codex`, `claude`, `gemini`, `opencode` or a command of yours, with follow-ups; a typed question goes to it with one `↩`, and `⌘V` attaches a picture | `ai.m` |
 
 `launcher.pin = Clipboard History, Search Emoji` in the config puts those commands, by title, above the suggested apps
 when the launcher opens, so the first one is a `↩` away.
@@ -134,7 +134,7 @@ TextKit; with a page of text on screen the window is at ~13 MiB. Ask AI is built
 DigUp's own; a missing path acts as "not installed"), `RF_DIGUP_DEST` and `RF_DIGUP_NOOPEN=1` (where the installer puts
 DigUp, and not opening it), `RF_NOHOTKEY=1` (register no hotkeys) with `RF_TOGGLE=hyper+9` (a private toggle), `RF_DEBUG=1` (log hotkey→commit
 latency to stderr), `RF_SNAP=/path/x` (`kill -USR2` renders the window with the query in `/path/x.q` to
-`/path/x.png` and, as text, to `/path/x.txt`; `query|down|up|enter|cmdenter|esc|cmdk|q=more|cmd=<cid>|key=<combo>|nopng` steps through it (`cmd=` runs a module command as its hotkey would, `key=cmd+shift+p` presses one of the selected row's `Cmd->keys`), and
+`/path/x.png` and, as text, to `/path/x.txt`; `query|down|up|enter|cmdenter|esc|cmdk|q=more|cmd=<cid>|key=<combo>|paste|delete|nopng` steps through it (`cmd=` runs a module command as its hotkey would, `key=cmd+shift+p` presses one of the selected row's `Cmd->keys`), and
 `@same` re-renders the current state; `text=/path/file.md` opens a text view on a Markdown file, with `pageup`, `pagedown`, `refresh` and
 `click=x,y` to drive it, and the snapshot then lists its blocks as `| [p] …` lines), `RF_NOOPEN=1` (a clicked link is recorded in
 the snapshot as `@ url`, not opened), `RF_AI_PATH=a:b` (the only PATH Ask AI looks for a harness on), `RF_HEADLESS=1` (everything but the window: nothing appears on screen and focus

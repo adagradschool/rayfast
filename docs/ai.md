@@ -4,8 +4,9 @@ A conversation with the coding agent you already have on this Mac, in the launch
 `gemini`, `opencode`, or any command of your own. rayfast has no model, no API key and no network code for this. It
 starts the harness once per question and shows what it prints.
 
-Type a question and choose **Ask AI**, the row after Search Files under "Use … with…" (`↓ ↩`). Or search `ask ai` to
-open the chat first. `⌘K` on that row gives it a global hotkey (`cmd:ai.ask`), and `launcher.pin = Ask AI` puts it at
+Type a question and press `↩`: when what you typed reads as a question, **Ask AI** is the first row (see
+[Questions lead](#questions-lead)). For anything else it is the row after Search Files under "Use … with…" (`↓ ↩`).
+Or search `ask ai` to open the chat first. `⌘K` on that row gives it a global hotkey (`cmd:ai.ask`), and `launcher.pin = Ask AI` puts it at
 the top of the empty launcher.
 
 | | |
@@ -13,6 +14,8 @@ the top of the empty launcher.
 | `↩` | ask what is typed. The next question continues the same conversation |
 | `⌘↩` | paste the last answer into the app you were in (it is on the clipboard either way) |
 | `⇧⌘C` | copy the last answer, as Markdown, and stay |
+| `⌘V` | with a picture on the clipboard: attach it to the next question (see [Pictures you send](#pictures-you-send)) |
+| `⌫` in an empty box | take the last attached picture away; with none, leave the chat |
 | `⌘N` | new chat |
 | `esc` | stop the answer that is arriving; otherwise leave the chat |
 | `↑` `↓`, page keys, `⌘↑` `⌘↓`, wheel | scroll |
@@ -36,6 +39,7 @@ In the config (`⌘,`):
 ai.harness = claude        # codex (the default), claude, gemini or opencode
 ai.model = …               # passed to the harness as its model; without it, the harness's own default
 ai.timeout = 120           # seconds without any output before a run is stopped
+ai.detect = off            # a typed question no longer leads the results (see "Questions lead")
 ai.command = llm -m mini   # or any command at all: this wins over ai.harness
 ```
 
@@ -69,7 +73,50 @@ ai.command = llm -m gpt-5-mini
 ai.command = ollama run llama3
 ```
 
-### Pictures
+### Questions lead
+
+A query that reads as a question goes to Ask AI with one `↩`: the "Use … with…" section moves to the top of the
+results with Ask AI first and selected. It is decided from the words alone, as you type, with no model and nothing
+loaded:
+
+| What you typed | |
+|---|---|
+| ends in a question mark (`rain tomorrow?`) | a question |
+| three words or more starting the way questions and requests do (`why`, `how`, `what`, `is`, `can`, `explain`, `write`, `translate`, `summarize`…) | a question |
+| four words or more that match no app, command or file action | probably one |
+
+The launcher's own answers win. A query that matches an app or command by name stays that app or command, and a
+conversion (`what time is it in tokyo`, `5 km to mi`) stays a conversion; Ask AI is then where it always was, below.
+`ai.detect = off` in the config turns this off: Ask AI is never first, only the row after Search Files.
+
+### Pictures you send
+
+Copy a picture (a screenshot to the clipboard with `⌃⇧⌘4`, Copy Image in a browser, an image file copied in Finder)
+and press `⌘V`. In the chat it is attached to your next question: it shows at the right of the search box, and after
+`↩` under the question it went with. In the launcher's own search box `⌘V` opens the chat with the picture attached
+and what you had typed still there, since nothing else in the launcher takes pictures. Up to four go with one
+question. `↩` with a picture and no words asks "What is this?".
+
+Text is still pasted as text. That includes text that comes with a picture of itself, as cells copied from a
+spreadsheet do; a web image copied with its address is taken as the picture.
+
+The picture is kept as a file in `~/Library/Application Support/rayfast/ai/attach/`, readable only by you, until `⌘N`
+starts a new chat. One that is not already a PNG or JPEG of at most 2000 px and about 3.5 MB is redrawn once to fit
+(a TIFF, an HEIC, a 5K screenshot), because past that the models refuse a picture or shrink it themselves.
+
+| Harness | How the picture reaches it | Checked against the real one |
+|---|---|---|
+| `codex` | `--image=<file>`, on follow-ups too | yes |
+| `claude` | inside the question, as one message of `--input-format stream-json` | yes |
+| `gemini` | linked into the chat's folder and named in the prompt as `@file` | no: it was not signed in on the machine this was written on |
+| `opencode` | `-f <file>` | no: it gave no answer at all there, with or without a picture |
+| `ai.command` | the paths in `RF_AI_IMAGE` (the first) and `RF_AI_IMAGES` (all, one per line): `llm -m gpt-5-mini ${RF_AI_IMAGE:+-a "$RF_AI_IMAGE"}` | with a stand-in |
+
+A picture goes to the harness once, with its question. A follow-up in the same session can still refer to it. When
+the conversation has to be sent again as text (another harness, a session that cannot be resumed, `ai.command`),
+earlier pictures are not sent again: the transcript only says there was one.
+
+### Pictures it makes
 
 Ask `codex` for an image and it uses its own image tool. Nothing about that is in what it prints: the file lands in
 `~/.codex/generated_images/<session>/`, so rayfast looks there when the turn ends and shows what was made during it

@@ -4,11 +4,17 @@
 //   ai.command = llm -m some-model                      or any command: the conversation on stdin, the answer on stdout
 //   ai.model   = …                                      passed to the harness as its model, when set
 //   ai.timeout = 120                                    seconds without any output before a run is stopped
+//   ai.detect  = off                                    a query that reads as a question no longer leads the root results
 //
 // The harness runs out of process, once per question, and nothing is loaded or kept running between questions. A
 // follow-up resumes the harness's own session where it has one (the id is all that is kept); when that fails, or for
 // ai.command, the conversation so far is sent again as the prompt. The conversation itself is a plist in rfDataDir(),
 // so it survives the respawn and is there the next time Ask AI opens.
+//
+// Pictures: ⌘V with a picture on the clipboard (a screenshot, a copied image, an image file copied in Finder) attaches it
+// to the next question, in the chat or straight from the launcher's own search box. It is kept as a file in rfDataDir()
+// and handed to the harness the way that harness takes pictures. A query that reads as a question leads the root results
+// (Cmd->lead), so ↩ asks it.
 #import "rf.h"
 #include <spawn.h>
 #include <poll.h>
@@ -23,6 +29,7 @@ static const char *const NAMES[] = {"codex", "claude", "gemini", "opencode", "cu
 @interface AIRun : NSObject { @public
     int kind, attempt; pid_t pid; BOOL resumed, retried, finished, stopped, done, local;
     NSString *question, *prompt, *session, *status; NSMutableArray<NSString *> *notes;
+    NSArray<NSString *> *images;   // pictures sent with the question (files of ours)
     NSMutableString *text, *err, *stray; NSMutableData *line;
     double started, lastOut;
 }
@@ -30,7 +37,8 @@ static const char *const NAMES[] = {"codex", "claude", "gemini", "opencode", "cu
 @implementation AIRun
 @end
 
-static NSMutableArray<NSMutableDictionary *> *gTurns;   // {q, a, notes (what it said on the way, if anything)} or {q, a (what arrived), err (a sentence), detail (the harness's own words)}
+static NSMutableArray<NSMutableDictionary *> *gTurns;   // {q, a, notes (what it said on the way, if anything)} or {q, a (what arrived), err (a sentence), detail (the harness's own words)}; sent = the pictures that went with q
+static NSMutableArray<NSString *> *gPending;             // pictures pasted for the next question
 static NSString *gSession, *gSessionOf, *gChat;          // the harness's session, which harness (and model) it belongs to, this chat's folder name
 static AIRun *gRun;
 static View *gView;                                      // set while our view is the one on screen
@@ -73,13 +81,108 @@ static void load(void) {
     gSession = [d[@"session"] isKindOfClass:NSString.class] ? d[@"session"] : nil;
     gSessionOf = [d[@"sessionOf"] isKindOfClass:NSString.class] ? d[@"sessionOf"] : nil;
     gChat = [d[@"chat"] isKindOfClass:NSString.class] && [d[@"chat"] length] ? d[@"chat"] : NSUUID.UUID.UUIDString.lowercaseString;
+    gPending = [NSMutableArray array];
+    for (NSString *p in [d[@"pending"] isKindOfClass:NSArray.class] ? d[@"pending"] : @[])
+        if ([p isKindOfClass:NSString.class] && [NSFileManager.defaultManager fileExistsAtPath:p]) [gPending addObject:p];
     gDirty = YES;
 }
+// Pasted pictures are files of this chat, apart from the harness's folder (which stays empty): gone with the chat.
+static NSString *attachDir(void) {
+    NSString *d = [[aiDir() stringByAppendingPathComponent:@"attach"] stringByAppendingPathComponent:gChat];
+    [NSFileManager.defaultManager createDirectoryAtPath:d withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions: @0700} error:nil];
+    return d;
+}
+static void dropSent(NSDictionary *turn) {   // a turn is leaving the conversation: its pictures go with it
+    for (NSString *p in [turn[@"sent"] isKindOfClass:NSArray.class] ? turn[@"sent"] : @[])
+        if ([p isKindOfClass:NSString.class] && [p hasPrefix:[aiDir() stringByAppendingPathComponent:@"attach"]]) [NSFileManager.defaultManager removeItemAtPath:p error:nil];
+}
 static void save(void) {
-    while (gTurns.count > 60) [gTurns removeObjectAtIndex:0];
+    while (gTurns.count > 60) { dropSent(gTurns[0]); [gTurns removeObjectAtIndex:0]; }
     NSMutableDictionary *d = [@{@"turns": gTurns, @"chat": gChat} mutableCopy];
+    if (gPending.count) d[@"pending"] = gPending;
     if (gSession) { d[@"session"] = gSession; d[@"sessionOf"] = gSessionOf ?: @""; }
     [d writeToFile:chatPath() atomically:YES];
+}
+
+#pragma mark pictures
+
+// A picture as every harness takes it: PNG or JPEG, at most 2000 px on its long side and about 3.5 MB (past that the
+// models refuse it or scale it down themselves). One that already is goes in as it came; anything else (TIFF from a
+// copy, HEIC, a 5K screenshot) is redrawn once. Returns the file, or nil when the data is not a picture.
+static const NSUInteger PIC_BYTES = 3500000;
+static NSString *storePicture(NSData *d) {
+    if (!d.length || d.length > (64u << 20)) return nil;
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)d, NULL);
+    if (!src || !CGImageSourceGetCount(src)) { if (src) CFRelease(src); return nil; }
+    NSString *uti = (__bridge NSString *)CGImageSourceGetType(src);
+    NSDictionary *props = CFBridgingRelease(CGImageSourceCopyPropertiesAtIndex(src, 0, NULL));
+    double pw = [props[(id)kCGImagePropertyPixelWidth] doubleValue], ph = [props[(id)kCGImagePropertyPixelHeight] doubleValue];
+    BOOL jpeg = [uti isEqual:@"public.jpeg"], png = [uti isEqual:@"public.png"];
+    NSString *base = [attachDir() stringByAppendingPathComponent:[NSUUID.UUID.UUIDString.lowercaseString substringToIndex:8]];
+    NSString *out = nil;
+    if (pw < 1 || ph < 1) {}
+    else if ((jpeg || png) && MAX(pw, ph) <= 2000 && d.length <= PIC_BYTES && [props[(id)kCGImagePropertyOrientation] intValue] <= 1) {
+        out = [base stringByAppendingPathExtension:jpeg ? @"jpg" : @"png"];
+        if (![d writeToFile:out atomically:YES]) out = nil;
+    } else {
+        CGImageRef im = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)@{
+            (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+            (id)kCGImageSourceThumbnailMaxPixelSize: @2000});
+        // a photograph stays a JPEG; anything else is tried as PNG first (sharp text in a screenshot) and falls back to JPEG when that is too big
+        for (int pass = jpeg ? 1 : 0; im && pass < 2 && !out; pass++) {
+            NSString *f = [base stringByAppendingPathExtension:pass ? @"jpg" : @"png"];
+            CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:f], pass ? CFSTR("public.jpeg") : CFSTR("public.png"), 1, NULL);
+            if (!dst) continue;
+            CGImageDestinationAddImage(dst, im, (__bridge CFDictionaryRef)@{(id)kCGImageDestinationLossyCompressionQuality: @0.85});
+            BOOL ok = CGImageDestinationFinalize(dst); CFRelease(dst);
+            NSUInteger size = [[NSFileManager.defaultManager attributesOfItemAtPath:f error:nil] fileSize];
+            if (ok && size && (pass || size <= PIC_BYTES)) out = f;
+            else [NSFileManager.defaultManager removeItemAtPath:f error:nil];
+        }
+        if (im) CGImageRelease(im);
+    }
+    CFRelease(src);
+    if (out) chmod(out.fileSystemRepresentation, 0600);
+    return out;
+}
+static BOOL oneLink(NSString *s) {   // what a browser puts beside a copied image: its address, nothing to type
+    s = trim(s);
+    return ([s hasPrefix:@"http://"] || [s hasPrefix:@"https://"] || [s hasPrefix:@"file://"] || [s hasPrefix:@"data:"]) && [s rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location == NSNotFound;
+}
+// The clipboard's pictures, added to gPending. Returns how many were added; 0 means "not a picture: paste it as text"
+// (plain text, files that are not images, and text that merely comes with a rendering of itself, as a spreadsheet's
+// cells do). *why is set, and -1 returned, when it was a picture that could not be taken.
+static int takePictures(NSPasteboard *pb, NSString **why) {
+    static NSArray *exts, *types;
+    if (!exts) {
+        exts = @[@"png", @"jpg", @"jpeg", @"gif", @"webp", @"heic", @"heif", @"tiff", @"tif", @"bmp"];
+        types = @[@"public.png", @"public.jpeg", @"public.heic", @"com.compuserve.gif", @"org.webmproject.webp", @"public.tiff"];
+    }
+    NSMutableArray<NSData *> *found = [NSMutableArray array];
+    NSArray<NSURL *> *urls = [pb readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    if (urls.count) {   // copied in Finder: the image files among them
+        for (NSURL *u in urls) {
+            if (![exts containsObject:u.pathExtension.lowercaseString]) continue;
+            NSData *d = [NSData dataWithContentsOfURL:u options:NSDataReadingMappedIfSafe error:nil];
+            if (d) [found addObject:d];
+        }
+        if (!found.count) return 0;
+    } else {
+        NSString *type = [pb availableTypeFromArray:types];
+        NSString *s = [pb stringForType:NSPasteboardTypeString];
+        if (!type || (trim(s ?: @"").length && !oneLink(s))) return 0;
+        NSData *d = [pb dataForType:type];
+        if (!d.length) return 0;
+        [found addObject:d];
+    }
+    int n = 0;
+    for (NSData *d in found) {
+        if (gPending.count >= 4) { *why = @"Four pictures at most"; break; }
+        NSString *f = storePicture(d);
+        if (f) { [gPending addObject:f]; n++; }
+        else if (!*why) *why = @"That picture could not be read";
+    }
+    return n ? n : -1;
 }
 
 #pragma mark the text
@@ -115,6 +218,10 @@ static void appendNotes(NSMutableString *o, NSArray *notes) {   // each as an as
         if (ls.count) [o appendFormat:@"::: dim\n%@\n:::\n\n", [ls componentsJoinedByString:@"\n"]];
     }
 }
+static void appendPictures(NSMutableString *o, NSArray *paths) {   // the pictures that went with a question, under its bubble
+    for (NSString *p in [paths isKindOfClass:NSArray.class] ? paths : @[])
+        if ([p isKindOfClass:NSString.class] && ![p containsString:@"\n"] && ![p containsString:@")"]) [o appendFormat:@"![](%@)\n\n", p];
+}
 static NSString *buildText(void) {
     NSString *name; int kind = harnessKind(&name);
     NSMutableString *o = [NSMutableString string];
@@ -127,6 +234,7 @@ static NSString *buildText(void) {
     int n = 0;
     for (NSDictionary *t in gTurns) {
         [o appendFormat:@"::: bubble\n%@\n:::\n\n", escaped(t[@"q"])];
+        appendPictures(o, t[@"sent"]);
         appendNotes(o, t[@"notes"]);
         if ([t[@"a"] length]) [o appendFormat:@"%@\n\n", t[@"a"]];
         for (NSString *p in [t[@"images"] isKindOfClass:NSArray.class] ? t[@"images"] : @[])   // pictures the harness made for this answer
@@ -139,6 +247,7 @@ static NSString *buildText(void) {
     }
     if (gRun) {
         [o appendFormat:@"::: bubble\n%@\n:::\n\n", escaped(gRun->question)];
+        appendPictures(o, gRun->images);
         appendNotes(o, gRun->notes);
         if (gRun->text.length) [o appendString:gRun->text];
     }
@@ -160,10 +269,13 @@ static void restyle(void) {
     int secs = gRun ? (int)(CFAbsoluteTimeGetCurrent() - gRun->started) : 0;
     v->hint = gRun ? (secs >= 3 ? [NSString stringWithFormat:@"%@  ·  %d s", name, secs] : name) : gNote ?: name;
     v->busy = gRun != nil; v->busyNote = gRun ? gRun->status : nil;
-    v->placeholder = gTurns.count || gRun ? @"Ask a follow-up…" : @"Ask anything…";
+    v->attachments = gPending.count ? [gPending copy] : nil;
+    v->placeholder = gPending.count ? (gPending.count > 1 ? @"Ask about these pictures…" : @"Ask about this picture…") : gTurns.count || gRun ? @"Ask a follow-up…" : @"Ask anything…";
     v->verb = gRun ? nil : @"Ask";
     v->altVerb = lastAnswer() && !gRun ? @"Paste Answer" : nil;
-    v->more = gRun ? @[@[@"esc", @"Stop"]] : lastAnswer() ? @[@[@"⇧⌘C", @"Copy"], @[@"⌘N", @"New Chat"]] : gTurns.count ? @[@[@"⌘N", @"New Chat"]] : nil;
+    NSArray *more = gRun ? @[@[@"esc", @"Stop"]] : lastAnswer() ? @[@[@"⇧⌘C", @"Copy"], @[@"⌘N", @"New Chat"]] : gTurns.count ? @[@[@"⌘N", @"New Chat"]] : @[];
+    if (gPending.count) more = [@[@[@"⌫", gPending.count > 1 ? @"Remove Last Picture" : @"Remove Picture"]] arrayByAddingObjectsFromArray:more];
+    v->more = more.count ? more : nil;
     NSMutableDictionary *k = [@{@"cmd+n": ^{ newChat(); }, @"cmd+shift+c": ^{ copyAnswer(); }} mutableCopy];
     if (gRun) k[@"escape"] = ^{ stopRun(); };   // only while something runs: otherwise esc leaves the view, as everywhere
     v->keys = k;
@@ -345,7 +457,8 @@ static NSString *transcript(NSString *question) {   // everything so far as one 
     for (NSDictionary *t in gTurns) if ([t[@"a"] length]) {
         if (!any) [p appendString:@"The conversation so far:\n\n"];
         any = YES;
-        [p appendFormat:@"User: %@\n\nAssistant: %@\n\n", t[@"q"], t[@"a"]];
+        NSUInteger pics = [t[@"sent"] isKindOfClass:NSArray.class] ? [t[@"sent"] count] : 0;   // earlier pictures are not sent again: said, so an answer about one makes sense
+        [p appendFormat:@"User: %@%@\n\nAssistant: %@\n\n", pics ? (pics > 1 ? @"[with pictures, not shown again] " : @"[with a picture, not shown again] ") : @"", t[@"q"], t[@"a"]];
     }
     [p appendFormat:any ? @"User: %@\n\nReply to the user's last message." : @"%@", question];
     return p;
@@ -358,6 +471,7 @@ static NSArray<NSString *> *argvFor(AIRun *r, NSString *session) {
     switch (r->kind) {
     case H_CODEX:   // read-only sandbox: it can look things up, not change them
         [a addObjectsFromArray:session ? @[@"codex", @"exec", @"resume"] : @[@"codex", @"exec"]];
+        for (NSString *p in r->images) [a addObject:[@"--image=" stringByAppendingString:p]];   // "=": the flag takes several values, and would take the session id for one
         [a addObjectsFromArray:@[@"--skip-git-repo-check", @"--json", @"-c", @"sandbox_mode=\"read-only\""]];
         if (model.length) [a addObjectsFromArray:@[@"-m", model]];
         if (session) [a addObject:session];
@@ -368,6 +482,7 @@ static NSArray<NSString *> *argvFor(AIRun *r, NSString *session) {
         [a addObjectsFromArray:@[@"claude", @"-p", @"--tools", @"WebSearch,WebFetch", @"--allowedTools", @"WebSearch,WebFetch", @"--strict-mcp-config",
                                  @"--setting-sources", @"", @"--output-format", @"stream-json", @"--verbose", @"--include-partial-messages"]];
         if (model.length) [a addObjectsFromArray:@[@"--model", model]];
+        if (r->images.count) [a addObjectsFromArray:@[@"--input-format", @"stream-json"]];   // the prompt is then one JSON message, pictures inside
         if (!session) r->session = NSUUID.UUID.UUIDString.lowercaseString;
         [a addObjectsFromArray:@[session ? @"--resume" : @"--session-id", session ?: r->session]];
         break;
@@ -381,12 +496,40 @@ static NSArray<NSString *> *argvFor(AIRun *r, NSString *session) {
         [a addObjectsFromArray:@[@"opencode", @"run", @"--agent", @"plan", @"--format", @"json"]];
         if (model.length) [a addObjectsFromArray:@[@"-m", model]];
         if (session) [a addObjectsFromArray:@[@"-s", session]];
+        for (NSString *p in r->images) [a addObjectsFromArray:@[@"-f", p]];
         [a addObjectsFromArray:@[@"--", r->prompt]];
         break;
     default:
         [a addObjectsFromArray:@[@"/bin/sh", @"-c", trim(rfSetting(@"ai.command", @""))]];
     }
     return a;
+}
+// The prompt when pictures go with it, for the harnesses that take them in the prompt itself (codex and opencode take
+// them as arguments, ai.command from RF_AI_IMAGES).
+static NSString *withPictures(AIRun *r, NSString *text) {
+    if (r->kind == H_CLAUDE) {   // one message of its streamed input: the pictures, then the words
+        NSMutableArray *content = [NSMutableArray array];
+        for (NSString *p in r->images) {
+            NSData *d = [NSData dataWithContentsOfFile:p];
+            if (!d) continue;
+            NSString *mt = [p.pathExtension isEqual:@"jpg"] ? @"image/jpeg" : @"image/png";
+            [content addObject:@{@"type": @"image", @"source": @{@"type": @"base64", @"media_type": mt, @"data": [d base64EncodedStringWithOptions:0]}}];
+        }
+        [content addObject:@{@"type": @"text", @"text": text}];
+        NSData *j = [NSJSONSerialization dataWithJSONObject:@{@"type": @"user", @"message": @{@"role": @"user", @"content": content}} options:NSJSONWritingWithoutEscapingSlashes error:nil];
+        return [[[NSString alloc] initWithData:j encoding:NSUTF8StringEncoding] stringByAppendingString:@"\n"];
+    }
+    if (r->kind == H_GEMINI) {   // it reads "@file" in a prompt, for files in its own folder: the pictures are linked into it
+        NSMutableString *o = [text mutableCopy];
+        for (NSString *p in r->images) {
+            NSString *to = [workDir() stringByAppendingPathComponent:p.lastPathComponent];
+            if (![NSFileManager.defaultManager fileExistsAtPath:to] && ![NSFileManager.defaultManager linkItemAtPath:p toPath:to error:nil])
+                [NSFileManager.defaultManager copyItemAtPath:p toPath:to error:nil];
+            [o appendFormat:@"\n\n@%@", p.lastPathComponent];
+        }
+        return o;
+    }
+    return text;
 }
 static NSString *findBin(NSString *name, NSString *path) {
     NSFileManager *fm = NSFileManager.defaultManager; BOOL dir;
@@ -408,7 +551,11 @@ static BOOL spawn(AIRun *r, NSArray<NSString *> *argv, NSString *path) {
     NSString *bin = findBin(argv[0], path);
     if (!bin) { return fail([NSString stringWithFormat:@"%@ is not installed: it is not on the PATH your Terminal has. Install it, or set ai.harness to one you have.", argv[0]]); }
     NSMutableArray *env = [NSMutableArray arrayWithObject:[@"PATH=" stringByAppendingString:path]];
-    for (char **e = environ; *e; e++) if (strncmp(*e, "PATH=", 5)) [env addObject:@(*e)];
+    for (char **e = environ; *e; e++) if (strncmp(*e, "PATH=", 5) && strncmp(*e, "RF_AI_IMAGE", 11)) [env addObject:@(*e)];
+    if (r->images.count) {   // for ai.command: the pictures that came with the question, as paths
+        [env addObject:[@"RF_AI_IMAGE=" stringByAppendingString:r->images[0]]];
+        [env addObject:[@"RF_AI_IMAGES=" stringByAppendingString:[r->images componentsJoinedByString:@"\n"]]];
+    }
     const char **envp = calloc(env.count + 1, sizeof *envp);
     for (NSUInteger i = 0; i < env.count; i++) envp[i] = [env[i] UTF8String];
     const char **av = calloc(argv.count + 1, sizeof *av);
@@ -496,6 +643,7 @@ static void start(AIRun *r, NSString *session) {
     r->lastOut = CFAbsoluteTimeGetCurrent();
     // a resumed session already holds the conversation and how to answer; anything else gets both in the prompt
     r->prompt = session ? r->question : transcript(r->question);
+    if (r->images.count) r->prompt = withPictures(r, r->prompt);
     NSArray *argv = argvFor(r, session);
     uiBusy(1);   // the run outlives the window: no respawn until the process is gone
     withPath(^(NSString *path) {
@@ -542,6 +690,7 @@ static void finish(AIRun *r, int code) {
         return;
     }
     NSMutableDictionary *t = [@{@"q": r->question} mutableCopy];
+    if (r->images.count) t[@"sent"] = r->images;
     if (answer.length) t[@"a"] = answer;
     if (r->notes.count) t[@"notes"] = [r->notes copy];
     if (images.count) t[@"images"] = images;
@@ -573,9 +722,11 @@ static void stopRun(void) {
 }
 static BOOL ask(NSString *q) {
     load();
+    if (!q.length && gPending.count) q = @"What is this?";   // a picture alone is a question too: this is the one asked, and shown
     if (!q.length || gRun || harnessKind(NULL) == H_NONE) return NO;
     AIRun *r = [AIRun new];
     r->kind = harnessKind(NULL); r->question = q;
+    r->images = [gPending copy]; [gPending removeAllObjects];
     r->text = [NSMutableString string]; r->err = [NSMutableString string]; r->stray = [NSMutableString string]; r->line = [NSMutableData data];
     r->started = CFAbsoluteTimeGetCurrent();
     gRun = r; gNote = nil;
@@ -602,7 +753,11 @@ static void newChat(void) {
     load();
     stopRun();
     NSString *old = [[aiDir() stringByAppendingPathComponent:@"work"] stringByAppendingPathComponent:gChat];
-    if (gChat.length == 36) [NSFileManager.defaultManager removeItemAtPath:old error:nil];   // this chat's own folder, nothing else
+    if (gChat.length == 36) {   // this chat's own folders, nothing else
+        [NSFileManager.defaultManager removeItemAtPath:old error:nil];
+        [NSFileManager.defaultManager removeItemAtPath:[[aiDir() stringByAppendingPathComponent:@"attach"] stringByAppendingPathComponent:gChat] error:nil];
+    }
+    [gPending removeAllObjects];
     [gTurns removeAllObjects]; gSession = gSessionOf = nil; gNote = nil;
     gChat = NSUUID.UUID.UUIDString.lowercaseString;
     save();
@@ -620,6 +775,14 @@ static void copyAnswer(void) {
 
 #pragma mark the view
 
+static BOOL pastePictures(NSPasteboard *pb) {   // YES: the clipboard was a picture (attached, or said why not)
+    NSString *why = nil;
+    int n = takePictures(pb, &why);
+    if (!n) return NO;
+    if (n > 0) save();
+    if (why) note(why); else changed();
+    return YES;
+}
 static void openView(NSString *question) {
     load();
     View *v = [View new];
@@ -638,6 +801,12 @@ static void openView(NSString *question) {
         if (i >= gTurns.count || ![gTurns[i][@"a"] length]) return;
         [rfPasteboard() clearContents]; [rfPasteboard() setString:gTurns[i][@"a"] forType:NSPasteboardTypeString];
     };
+    v->paste = ^BOOL(NSPasteboard *pb) { return pastePictures(pb); };
+    v->unattach = ^{
+        if (!gPending.count) return;
+        [NSFileManager.defaultManager removeItemAtPath:gPending.lastObject error:nil];
+        [gPending removeLastObject]; save(); changed();
+    };
     v->closed = ^{ gView = nil; };   // a run carries on without the window: its answer is there on the next open
     gView = v; gDirty = YES;
     restyle();
@@ -645,6 +814,21 @@ static void openView(NSString *question) {
     if (!question.length) return;
     if (ask(question)) { uiRefresh(); uiTextAnchor(); }
     else uiSetQuery(question);   // one is still being answered (or there is no harness): it waits in the box
+}
+// Does what was typed read as a question for a model, rather than the name of something to open? Decided from the
+// words alone, in no time: 2 = it does (it ends in a question mark, or opens the way questions and requests do), 1 = it
+// may (four words or more, which is not how apps and commands are named), 0 = no. ui.m has the last word: a query that
+// matches something by name, or converts, stays what it was (see Cmd->lead).
+static int asksLike(NSString *q) {
+    static NSSet *openers;
+    if (!openers) openers = [NSSet setWithArray:[@"what what's whats why how how's who who's whom whose when where where's which is are was were am can could "
+        "should would will shall do does did has have may might explain describe summarize summarise translate define compare write rewrite rephrase "
+        "paraphrase draft compose proofread tell give suggest recommend generate draw brainstorm solve prove teach tldr eli5 please" componentsSeparatedByString:@" "]];
+    NSMutableArray<NSString *> *w = [NSMutableArray array];
+    for (NSString *x in [q.lowercaseString componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]) if (x.length) [w addObject:x];
+    if (w.count >= 2 && ([q hasSuffix:@"?"] || [q hasSuffix:@"？"] || [q hasSuffix:@"؟"])) return 2;
+    if (w.count >= 3 && [openers containsObject:[w[0] stringByReplacingOccurrencesOfString:@"’" withString:@"'"]]) return 2;
+    return w.count >= 4 ? 1 : 0;
 }
 static void search(NSString *q, const char *lq, NSMutableArray<Cmd *> *out) {
     int s = rfMatch(@"Ask AI", @"ai chat gpt chatgpt assistant question codex claude gemini opencode llm", lq);
@@ -655,7 +839,23 @@ static void search(NSString *q, const char *lq, NSMutableArray<Cmd *> *out) {
     }
     // whatever was typed can be the question: listed with Search Files under "Use … with…", never among the results
     Cmd *f = mkCmd(nil, @"Ask AI", nil, @"✦", ^(BOOL alt) { openView(q); });
-    f->verb = @"Ask AI"; f->fallback = YES; [out addObject:f];
+    f->verb = @"Ask AI"; f->fallback = YES;
+    f->lead = harnessKind(NULL) == H_NONE || [trim(rfSetting(@"ai.detect", @"on")).lowercaseString isEqual:@"off"] ? 0 : asksLike(q);
+    [out addObject:f];
+}
+// ⌘V in the launcher's own search box with a picture on the clipboard: only Ask AI takes pictures, so it opens with the
+// picture attached and what was typed so far still in the box.
+static BOOL pasteAtRoot(NSPasteboard *pb, NSString *typed) {
+    if (harnessKind(NULL) == H_NONE) return NO;
+    load();
+    NSString *why = nil;
+    int n = takePictures(pb, &why);
+    if (!n) return NO;
+    if (n > 0) save();
+    openView(nil);
+    if (trim(typed ?: @"").length) uiSetQuery(typed);
+    if (why) note(why);
+    return YES;
 }
 static BOOL run(NSString *cid) {
     if (![cid isEqual:@"ai.ask"]) return NO;
@@ -678,5 +878,5 @@ static int cli(int argc, const char **argv) {
            (r->status ?: @"-").UTF8String, r->err.length ? tidy(r->err).UTF8String : "-", r->stray.length ? tidy(r->stray).UTF8String : "-", r->text.UTF8String);
     return 0;
 }
-static const RFModule M = {.name = "ai", .search = search, .run = run, .cli = cli};
+static const RFModule M = {.name = "ai", .search = search, .run = run, .cli = cli, .paste = pasteAtRoot};
 RF_MODULE(M)

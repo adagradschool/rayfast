@@ -66,7 +66,7 @@ print "stdin: -" >> $T/opencode.log
 print -r -- "{\"type\":\"step_start\",\"sessionID\":\"ses_abc\",\"part\":{\"type\":\"step-start\"}}"
 print -r -- "{\"type\":\"text\",\"sessionID\":\"ses_abc\",\"part\":{\"type\":\"text\",\"text\":\"From opencode.\"}}"'
 print -r -- '#!/bin/zsh
-in=$(cat); { print -r -- "argv: $*"; print -r -- "stdin: $in"; print "== "; } >> $T/mine.log
+in=$(cat); { print -r -- "argv: $*"; print -r -- "images: $RF_AI_IMAGE|${RF_AI_IMAGES//$'"'"'\n'"'"'/,}"; print -r -- "stdin: $in"; print "== "; } >> $T/mine.log
 q=${${in##*User: }##*$'"'"'\n'"'"'}; [[ $in == *"Reply to the user"* ]] && q=${${in##*User: }%%$'"'"'\n'"'"'*}   # the question being asked, not the ones before it
 [[ $q == slow* ]] && { printf "First part"; print $$ > $T/mine.pid; sleep 30; }
 [[ $q == silent* ]] && { print $$ > $T/mine.pid; sleep 30; }
@@ -76,13 +76,13 @@ print "# Heading\n\nA *plain text* answer with \`code\`."' > $T/bin/mine; chmod 
 restart "ai.harness = codex"
 s=$(rf_snap "ask ai")
 check "“ask ai” finds the command, with the harness named" '[[ $s == *"> Ask AI | codex {ai.ask}"* ]]'
-s=$(rf_snap "why is the sky blue")
+s=$(rf_snap "budget report")
 check "any query can be asked: listed after Search Files, which stays selected" '[[ "$(print -r -- $s | tail -2 | tr "\n" "~")" == "> Search Files"*"~  Ask AI~" ]]'
 s=$(rf_snap "ask ai|enter")
 check "an empty chat says who answers" '[[ $s == *"Ask anything"* && $s == *"Answers come from codex, running on this Mac."* && $s == *"? "*"[Ask anything…]"* ]]'
 check "…and has no second action yet" '[[ $s != *"⌘↩"* && $s == *"↩ Ask"* ]]'
 
-rf_snap "why is 2*3 not _six_|down|enter" >/dev/null; settled
+rf_snap "why is 2*3 not _six_|enter" >/dev/null; settled   # a question: Ask AI is the first row
 check "the typed query is asked, shown as typed, and answered" '[[ $s == *"| [bubble] why is 2*3 not _six_"* && $s == *"| [p] Answer 1 from codex."* ]]'
 check "codex: non-interactive, JSON, read-only, prompt on stdin" '[[ "$(last codex)" == *"argv: exec --skip-git-repo-check --json -c sandbox_mode=\"read-only\" -"* ]]'
 check "…and a config warning is not an error" '[[ $s != *"unrecognized"* ]]'
@@ -190,8 +190,8 @@ check "plain output streams too" '[[ $s == *"| [p] First part"* ]]'
 rf_snap "@same|esc" >/dev/null; sleep 0.3
 check "stopping kills the command" '! kill -0 $(cat $T/mine.pid) 2>/dev/null'
 rf_snap "@same|q=slow again|enter" >/dev/null; sleep 0.7
-s=$(rf_snap "asked from the root meanwhile|down|enter")
-check "a question from the root while one is being answered waits in the box" '[[ $s == "? asked from the root meanwhile "* && $s == *"| [bubble] slow again"* ]]'
+s=$(rf_snap "root meanwhile|down|enter")   # not a question by its words: Ask AI is the row after Search Files
+check "a question from the root while one is being answered waits in the box" '[[ $s == "? root meanwhile "* && $s == *"| [bubble] slow again"* ]]'
 kill $RF_PID; wait $RF_PID 2>/dev/null; sleep 0.3
 check "quitting rayfast takes the running harness with it" '! kill -0 $(cat $T/mine.pid) 2>/dev/null'
 rf_start; rf_snap "|cmd=ai.ask" >/dev/null
@@ -201,6 +201,92 @@ rf_snap "@same|key=cmd+n|q=silent|enter" >/dev/null; sleep 7.5; s=$(rf_snap "@sa
 check "nothing for ai.timeout seconds: stopped, and said so" '[[ $s == *"ai.command said nothing for 5 s and was stopped."* ]] && ! kill -0 $(cat $T/mine.pid) 2>/dev/null'
 rf_snap "@same|q=one more|enter" >/dev/null; settled; rf_snap "@same|cmdenter" >/dev/null
 check "⌘↩ puts the last answer on the clipboard for pasting, and closes" '[[ "$(pb)" == "# Heading"*"with \`code\`." && "$(rf_snap "@same")" == *"# Suggestions"* ]]'
+
+# a query that reads as a question leads the root results: ↩ asks it
+restart "ai.harness = codex"
+mkdir -p $T/cfg/scripts; print -r -- $'#!/bin/sh\n# @raycast.title What Is My IP\n# @raycast.mode silent\ntrue' > $T/cfg/scripts/ip.sh; chmod +x $T/cfg/scripts/ip.sh
+s=$(rf_snap "why is the sky blue")
+check "a question leads: Ask AI first and selected, above Search Files" '[[ "$(print -r -- $s | sed -n 2,4p | tr "\n" "~")" == "# Use “why is the sky blue” with…~> Ask AI~  Search Files"* ]]'
+check "…so does anything ending in a question mark, and a request" '[[ "$(rf_snap "rain tomorrow?" | sed -n 3p)" == "> Ask AI" && "$(rf_snap "translate good morning to french" | sed -n 3p)" == "> Ask AI" ]]'
+check "four words that match nothing lead too; three do not" '[[ "$(rf_snap "zzqx yyqx wwqx vvqx" | sed -n 3p)" == "> Ask AI" && "$(rf_snap "zzqx yyqx wwqx" | sed -n 3p)" == "> Search Files"* ]]'
+check "a question that is a command's name stays that command" '[[ "$(rf_snap "what is my ip" | sed -n 2,3p | tr "\n" "~")" == "# Results~> What Is My IP"* ]]'
+check "a question the launcher answers itself stays a conversion" '[[ "$(rf_snap "what time is it in tokyo" | sed -n 2p)" == "# Calculator" ]]'
+check "one word is never a question" '[[ "$(rf_snap "why" | grep "^>")" != "> Ask AI" ]]'
+s=$(rf_snap "why is the sky blue|enter"); settled
+check "↩ on it asks" '[[ $s == *"| [bubble] why is the sky blue"*"from codex."* ]]'
+restart $'ai.harness = codex\nai.detect = off'
+check "ai.detect = off: Search Files leads again" '[[ "$(rf_snap "why is the sky blue" | sed -n 2,4p | tr "\n" "~")" == "# Use “why is the sky blue” with…~> Search Files"*"~  Ask AI~" ]]'
+
+# pictures: ⌘V with one on the clipboard attaches it to the next question
+clip() { RF_PASTEBOARD=rayfast-test-$$ $RF_BIN --run clipboard "$@"; }
+pbpic() { osascript -l JavaScript -e "ObjC.import('AppKit'); var pb = \$.NSPasteboard.pasteboardWithName('rayfast-test-$$'); pb.clearContents; pb.setDataForType(\$.NSData.dataWithContentsOfFile('$1'), 'public.png'); pb.setStringForType('$2', 'public.utf8-plain-text')" >/dev/null; }   # a picture and a string, as a browser's Copy Image leaves them
+att() { print -l $T/data/ai/attach/*/*(N); }
+sips -z 300 400 $T/dot.png --out $T/shot.png >/dev/null 2>&1
+sips -s format tiff -z 2600 3000 $T/dot.png --out $T/big.tiff >/dev/null 2>&1
+print "notes" > $T/notes.txt
+restart "ai.harness = codex"
+rf_snap "|cmd=ai.ask|key=cmd+n" >/dev/null
+clip pb-set-data public.png $T/shot.png
+s=$(rf_snap "@same|paste")
+check "⌘V with a picture: it waits in the search bar, with a way to take it back" '[[ $s == *"${nl}& "*".png${nl}"* && $s == *"[Ask about this picture…]"* && $s == *"⌫ Remove Picture"* && $s == "?  ["* ]]'
+check "it is a file of this chat, readable by no one else" '[[ $(att | wc -l) -eq 1 && "$(stat -f %Lp $(att))" == 600 ]]'
+rf_png $T/bar.png "@same"
+check "it is drawn in the search bar, in colour or not: something is there" '[[ -s $T/bar.png ]]'
+s=$(rf_snap "@same|delete")
+check "⌫ in the empty box takes it away, file and all, and stays in the chat" '[[ $s != *"${nl}& "* && -z "$(att)" && $s == *"[Ask anything…]"* ]]'
+check "⌫ again leaves the chat, as before" '[[ "$(rf_snap "@same|delete")" == *"# Suggestions"* ]]'
+rf_snap "|cmd=ai.ask" >/dev/null; clip pb-set-data public.png $T/shot.png; rf_snap "@same|paste" >/dev/null
+ask "what is in it"
+check "codex gets it as an image argument that cannot swallow the next one" '[[ "$(last codex)" == *"argv: exec --image=/"*"/data/ai/attach/"*".png --skip-git-repo-check --json"* ]]'
+check "the picture sits under its question, and the bar is empty again" '[[ $s == *"| [bubble] what is in it${nl}| [image] "*".png "<->"x"<->"${nl}"* && $s != *"${nl}& "* ]]'
+clip pb-set-data public.tiff $T/big.tiff; rf_snap "@same|paste" >/dev/null; ask "and this one"
+f=${${"$(last codex)"##*--image=}%% *}
+check "a follow-up's picture goes with the resumed session" '[[ "$(last codex)" == *"argv: exec resume --image="*" --skip-git-repo-check"*" thread-1 -"* ]]'
+check "a big TIFF is redrawn as PNG or JPEG, 2000 px at most" '[[ $f == *.(png|jpg) && $(sips -g pixelWidth $f | awk "/pixelWidth/ {print \$2}") == 2000 ]]'
+clip pb-set-data public.png $T/shot.png; rf_snap "@same|paste" >/dev/null
+s=$(rf_snap "@same|enter"); settled
+check "a picture alone is asked about, and the question says so" '[[ $s == *"| [bubble] What is this?${nl}| [image]"* ]]'
+clip pb-set "plain words"; s=$(rf_snap "@same|paste")
+check "text is still pasted as text" '[[ $s == "? plain words "* && $s != *"${nl}& "* ]]'
+clip pb-set "cells from a sheet" public.png=rendering; s=$(rf_snap "@same|q=|paste")
+check "text that comes with a picture of itself is text" '[[ $s == "? cells from a sheet "* && $s != *"${nl}& "* ]]'
+pbpic $T/shot.png "https://example.com/cat.png"; s=$(rf_snap "@same|q=|paste")
+check "a copied web image comes with its address: the picture is taken, the address is not typed" '[[ $s == "?  ["* && $s == *"${nl}& "*".png${nl}"* ]]'
+clip pb-set-files $T/shot.png $T/notes.txt; s=$(rf_snap "@same|paste")
+check "image files copied in Finder are attached, other files are not" '[[ $(print -r -- $s | grep -c "^& ") == 2 && $s == *"Remove Last Picture"* ]]'
+clip pb-set-files $T/notes.txt; s=$(rf_snap "@same|paste")
+check "a copied file that is no picture is not ours" '[[ $(print -r -- $s | grep -c "^& ") == 2 ]]'
+clip pb-set-files $T/shot.png $T/shot.png $T/shot.png; s=$(rf_snap "@same|paste")
+check "four at most, and it says so" '[[ $(print -r -- $s | grep -c "^& ") == 4 && $s == *"= Four pictures at most" ]]'
+kill $RF_PID; wait $RF_PID 2>/dev/null; rf_start; s=$(rf_snap "|cmd=ai.ask")
+check "pictures not sent yet are still there after a restart" '[[ $(print -r -- $s | grep -c "^& ") == 4 ]]'
+rf_snap "@same|key=cmd+n" >/dev/null
+check "⌘N: the chat's pictures go with it" '[[ -z "$(att)" && "$(rf_snap "@same")" != *"${nl}& "* ]]'
+clip pb-set-data public.png $T/shot.png
+s=$(rf_snap "what does this say|paste")
+check "⌘V in the launcher itself opens the chat with the picture, the words still typed" '[[ $s == "? what does this say [Ask about this picture…]"* && $s == *"${nl}& "*".png${nl}"* && $s == *"Ask anything"* ]]'
+clip pb-set "typed"; check "…and text pasted there is text, as ever" '[[ "$(rf_snap "|paste")" == "? typed "*"# Results"* || "$(rf_snap "|paste")" == "? typed "*"# Use"* ]]'
+
+restart "ai.harness = claude"
+rf_snap "|cmd=ai.ask|key=cmd+n" >/dev/null; clip pb-set-data public.png $T/shot.png; rf_snap "@same|paste" >/dev/null
+rf_snap "@same|q=read it|enter" >/dev/null; sleep 2.5; settled
+lc() { grep "^$1: " $T/claude.log | tail -1; }   # the stand-in claude never returns, so its log has no record ends: the last line of a kind
+check "claude: the question as one streamed message, the picture inside as base64" '[[ "$(lc argv)" == *"--input-format stream-json --session-id "* && "$(lc stdin)" == "stdin: {"*"\"type\":\"image\""* && "$(lc stdin)" == *"\"media_type\":\"image/png\""* && "$(lc stdin)" == *"\"data\":\"iVBOR"* && "$(lc stdin)" == *"\"type\":\"text\""* && "$(lc stdin)" == *"read it"* ]]'
+rf_snap "@same|q=no picture now|enter" >/dev/null; sleep 2.5; settled
+check "…and without one, plain text as before" '[[ "$(lc argv)" != *"--input-format"* && "$(lc stdin)" == "stdin: no picture now" ]]'
+
+restart "ai.harness = gemini"
+rf_snap "|cmd=ai.ask|key=cmd+n" >/dev/null; clip pb-set-data public.png $T/shot.png; rf_snap "@same|paste" >/dev/null; ask "look"
+g=${${"$(last gemini)"##*@}%%$'\n'*}
+check "gemini: the picture is linked into its folder and named in the prompt" '[[ $g == *.png && -s "$(print -l $T/data/ai/work/*/$g(N))" ]]'
+restart $'ai.harness = opencode\nai.model = some/model'
+rf_snap "|cmd=ai.ask|key=cmd+n" >/dev/null; clip pb-set-data public.png $T/shot.png; rf_snap "@same|paste" >/dev/null; ask "look"
+check "opencode: the picture as an attached file" '[[ "$(last opencode)" == *"argv: run --agent plan --format json -m some/model -f /"*"/data/ai/attach/"*".png -- "*"look"* ]]'
+restart $'ai.command = mine'
+rf_snap "|cmd=ai.ask|key=cmd+n" >/dev/null; clip pb-set-data public.png $T/shot.png; rf_snap "@same|paste" >/dev/null; ask "look"
+check "ai.command: the pictures' paths in RF_AI_IMAGE and RF_AI_IMAGES" '[[ "$(last mine)" == *"images: /"*"/data/ai/attach/"*".png|/"*"/data/ai/attach/"*".png"* ]]'
+ask "again"
+check "…and only with the question they came with; later the transcript says there was one" '[[ "$(last mine)" == *"images: |"* && "$(last mine)" == *"User: [with a picture, not shown again] look"* ]]'
 
 rm $T/bin/codex; restart "ai.harness = codex"
 rf_snap "|cmd=ai.ask|key=cmd+n" >/dev/null; ask "anyone there"
