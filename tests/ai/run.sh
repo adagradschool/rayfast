@@ -264,6 +264,10 @@ clip pb-set-files $T/shot3.png $T/shot4.png $T/shot5.png; s=$(rf_snap "@same|pas
 check "four at most, and it says so" '[[ $(print -r -- $s | grep -c "^& ") == 4 && $s == *"= Four pictures at most" ]]'
 kill $RF_PID; wait $RF_PID 2>/dev/null; rf_start; s=$(rf_snap "|cmd=ai.ask")
 check "pictures not sent yet are still there after a restart" '[[ $(print -r -- $s | grep -c "^& ") == 4 ]]'
+pend=(${(f)"$(print -r -- $s | sed -n 's/^& //p')"}); for f in $pend[1,3]; do touch -t 202001010000 $T/data/ai/attach/*/$f; done; s=$(rf_snap "|cmd=ai.ask")
+check "…but ones left from an earlier visit are dropped, files and all" '[[ $(print -r -- $s | grep -c "^& ") == 1 && $s == *"& $pend[4]"* && -z "$(print -l $T/data/ai/attach/*/$pend[1](N))" ]]'
+touch -t 202001010000 $T/data/ai/attach/*/$pend[4]; clip pb-set-data public.png $T/shot.png; s=$(rf_snap "|paste")
+check "…and a paste from the launcher brings only its own picture" '[[ $(print -r -- $s | grep -c "^& ") == 1 && $s == *"| [draft] Picture attached."* ]]'
 rf_snap "@same|key=cmd+n" >/dev/null
 check "⌘N: the chat's pictures go with it" '[[ -z "$(att)" && "$(rf_snap "@same")" != *"${nl}& "* ]]'
 clip pb-set-data public.png $T/shot.png

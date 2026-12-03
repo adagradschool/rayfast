@@ -97,7 +97,8 @@ on your side, with a line under it that says what `↩` will do (and small at th
 sight when you scroll), and after `↩` under the question it went with. In the launcher's own search box `⌘V` opens the
 chat with the picture attached and what you had typed still there, since nothing else in the launcher takes pictures.
 Up to four go with one question, and the same picture pasted twice is attached once. `↩` with a picture and no words
-asks "What is this?".
+asks "What is this?". A picture you pasted and never sent is dropped when you come back
+to the chat more than three minutes later, so it cannot ride along with a question about something else.
 
 Text is still pasted as text. That includes text that comes with a picture of itself, as cells copied from a
 spreadsheet do; a web image copied with its address is taken as the picture.

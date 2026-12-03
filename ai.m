@@ -145,6 +145,18 @@ static NSString *storePicture(NSData *d) {
     if (out) chmod(out.fileSystemRepresentation, 0600);
     return out;
 }
+// Pictures pasted and never sent belong to the visit they were pasted in: on a later one (the chat opened again, or a
+// new paste from the launcher) they would ride along with a question about something else. A few minutes' grace covers
+// a launcher closed by accident.
+static void dropStale(void) {
+    BOOL any = NO; NSDate *now = NSDate.date;
+    for (NSString *p in [gPending copy]) {
+        NSDate *m = [[NSFileManager.defaultManager attributesOfItemAtPath:p error:nil] fileModificationDate];
+        if (m && [now timeIntervalSinceDate:m] < 180) continue;
+        [NSFileManager.defaultManager removeItemAtPath:p error:nil]; [gPending removeObject:p]; any = YES;
+    }
+    if (any) save();
+}
 static BOOL oneLink(NSString *s) {   // what a browser puts beside a copied image: its address, nothing to type
     s = trim(s);
     return ([s hasPrefix:@"http://"] || [s hasPrefix:@"https://"] || [s hasPrefix:@"file://"] || [s hasPrefix:@"data:"]) && [s rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location == NSNotFound;
@@ -797,6 +809,7 @@ static BOOL pastePictures(NSPasteboard *pb) {   // YES: the clipboard was a pict
 }
 static void openView(NSString *question) {
     load();
+    dropStale();
     View *v = [View new];
     v->text = ^NSString *{ if (gDirty || !gText) { gText = buildText(); gDirty = NO; } return gText; };
     v->submit = ^(NSString *q, BOOL alt) {
@@ -862,6 +875,7 @@ static void search(NSString *q, const char *lq, NSMutableArray<Cmd *> *out) {
 static BOOL pasteAtRoot(NSPasteboard *pb, NSString *typed) {
     if (harnessKind(NULL) == H_NONE) return NO;
     load();
+    dropStale();
     NSString *why = nil;
     int n = takePictures(pb, &why);
     if (!n) return NO;
