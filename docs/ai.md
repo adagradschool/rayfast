@@ -92,10 +92,12 @@ conversion (`what time is it in tokyo`, `5 km to mi`) stays a conversion; Ask AI
 ### Pictures you send
 
 Copy a picture (a screenshot to the clipboard with `⌃⇧⌘4`, Copy Image in a browser, an image file copied in Finder)
-and press `⌘V`. In the chat it is attached to your next question: it shows at the right of the search box, and after
-`↩` under the question it went with. In the launcher's own search box `⌘V` opens the chat with the picture attached
-and what you had typed still there, since nothing else in the launcher takes pictures. Up to four go with one
-question. `↩` with a picture and no words asks "What is this?".
+and press `⌘V`. In the chat it is attached to your next question: it shows full size at the end of the conversation,
+on your side, with a line under it that says what `↩` will do (and small at the right of the search box, so it stays in
+sight when you scroll), and after `↩` under the question it went with. In the launcher's own search box `⌘V` opens the
+chat with the picture attached and what you had typed still there, since nothing else in the launcher takes pictures.
+Up to four go with one question, and the same picture pasted twice is attached once. `↩` with a picture and no words
+asks "What is this?".
 
 Text is still pasted as text. That includes text that comes with a picture of itself, as cells copied from a
 spreadsheet do; a web image copied with its address is taken as the picture.

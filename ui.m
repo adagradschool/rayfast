@@ -2324,6 +2324,11 @@ void uiTextAnchor(void) {
     gR->list->off = gR->doc.anchor >= 0 ? gR->doc.anchor : MAX(0, [gR textHeight] - gR->list.bounds.size.height);
     [gR redraw];
 }
+void uiTextEnd(void) {
+    if (!gR || !gR->doc) return;
+    gR->list->off = MAX(0, [gR textHeight] - gR->list.bounds.size.height);
+    [gR redraw];
+}
 void uiOpenURL(NSString *url) {
     NSURL *u = [NSURL URLWithString:url];
     // The text may be a model's: a click opens web pages and mail drafts only, never file: or an app's own URL scheme.

@@ -116,6 +116,7 @@ void uiPush(View *v);         // show a view (one level: pushing replaces the cu
 void uiPop(void);
 void uiRefresh(void);         // recompute the visible rows, or a text view's text (async results arrived)
 void uiSetQuery(NSString *q); // replace what is typed in the search box (a text view clears it after ↩)
+void uiTextEnd(void);         // scroll a text view to its end: what was just added there (a pasted picture) is in view
 void uiTextAnchor(void);      // scroll a text view so its last bubble is at the top (its end, without one): the view's own ↩ just added it
 void uiOpenURL(NSString *url);   // hide, then open in the default browser (tests: RF_NOOPEN=1 only records it in the snapshot)
 void uiBusy(int delta);       // +1 while work must outlive the launcher window (a running script): holds off the respawn; -1 when done

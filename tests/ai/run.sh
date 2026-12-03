@@ -223,12 +223,16 @@ pbpic() { osascript -l JavaScript -e "ObjC.import('AppKit'); var pb = \$.NSPaste
 att() { print -l $T/data/ai/attach/*/*(N); }
 sips -z 300 400 $T/dot.png --out $T/shot.png >/dev/null 2>&1
 sips -s format tiff -z 2600 3000 $T/dot.png --out $T/big.tiff >/dev/null 2>&1
+for i in 2 3 4 5; do sips -z $((300 + i)) 400 $T/dot.png --out $T/shot$i.png >/dev/null 2>&1; done
 print "notes" > $T/notes.txt
 restart "ai.harness = codex"
 rf_snap "|cmd=ai.ask|key=cmd+n" >/dev/null
 clip pb-set-data public.png $T/shot.png
 s=$(rf_snap "@same|paste")
 check "⌘V with a picture: it waits in the search bar, with a way to take it back" '[[ $s == *"${nl}& "*".png${nl}"* && $s == *"[Ask about this picture…]"* && $s == *"⌫ Remove Picture"* && $s == "?  ["* ]]'
+check "…and full size at the end of the conversation, with what ↩ will do" '[[ $s == *"| [image] "*".png "<->"x"<->"${nl}| [draft] Picture attached. Type a question, or press ↩ to ask what it is."* && $s != *"Ask anything"* ]]'
+s2=$(rf_snap "@same|paste")
+check "⌘V again with the same picture: still one, and it says so" '[[ $(print -r -- $s2 | grep -c "^& ") == 1 && $(att | wc -l) -eq 1 && $s2 == *"= That picture is already attached" ]]'
 check "it is a file of this chat, readable by no one else" '[[ $(att | wc -l) -eq 1 && "$(stat -f %Lp $(att))" == 600 ]]'
 rf_png $T/bar.png "@same"
 check "it is drawn in the search bar, in colour or not: something is there" '[[ -s $T/bar.png ]]'
@@ -252,11 +256,11 @@ clip pb-set "cells from a sheet" public.png=rendering; s=$(rf_snap "@same|q=|pas
 check "text that comes with a picture of itself is text" '[[ $s == "? cells from a sheet "* && $s != *"${nl}& "* ]]'
 pbpic $T/shot.png "https://example.com/cat.png"; s=$(rf_snap "@same|q=|paste")
 check "a copied web image comes with its address: the picture is taken, the address is not typed" '[[ $s == "?  ["* && $s == *"${nl}& "*".png${nl}"* ]]'
-clip pb-set-files $T/shot.png $T/notes.txt; s=$(rf_snap "@same|paste")
-check "image files copied in Finder are attached, other files are not" '[[ $(print -r -- $s | grep -c "^& ") == 2 && $s == *"Remove Last Picture"* ]]'
+clip pb-set-files $T/shot2.png $T/notes.txt; s=$(rf_snap "@same|paste")
+check "image files copied in Finder are attached, other files are not" '[[ $(print -r -- $s | grep -c "^& ") == 2 && $s == *"| [draft] 2 pictures attached."* ]]'
 clip pb-set-files $T/notes.txt; s=$(rf_snap "@same|paste")
 check "a copied file that is no picture is not ours" '[[ $(print -r -- $s | grep -c "^& ") == 2 ]]'
-clip pb-set-files $T/shot.png $T/shot.png $T/shot.png; s=$(rf_snap "@same|paste")
+clip pb-set-files $T/shot3.png $T/shot4.png $T/shot5.png; s=$(rf_snap "@same|paste")
 check "four at most, and it says so" '[[ $(print -r -- $s | grep -c "^& ") == 4 && $s == *"= Four pictures at most" ]]'
 kill $RF_PID; wait $RF_PID 2>/dev/null; rf_start; s=$(rf_snap "|cmd=ai.ask")
 check "pictures not sent yet are still there after a restart" '[[ $(print -r -- $s | grep -c "^& ") == 4 ]]'
@@ -264,7 +268,7 @@ rf_snap "@same|key=cmd+n" >/dev/null
 check "⌘N: the chat's pictures go with it" '[[ -z "$(att)" && "$(rf_snap "@same")" != *"${nl}& "* ]]'
 clip pb-set-data public.png $T/shot.png
 s=$(rf_snap "what does this say|paste")
-check "⌘V in the launcher itself opens the chat with the picture, the words still typed" '[[ $s == "? what does this say [Ask about this picture…]"* && $s == *"${nl}& "*".png${nl}"* && $s == *"Ask anything"* ]]'
+check "⌘V in the launcher itself opens the chat with the picture, the words still typed" '[[ $s == "? what does this say [Ask about this picture…]"* && $s == *"${nl}& "*".png${nl}"* && $s == *"| [draft] Picture attached."* ]]'
 clip pb-set "typed"; check "…and text pasted there is text, as ever" '[[ "$(rf_snap "|paste")" == "? typed "*"# Results"* || "$(rf_snap "|paste")" == "? typed "*"# Use"* ]]'
 
 restart "ai.harness = claude"

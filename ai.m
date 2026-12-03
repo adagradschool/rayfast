@@ -179,8 +179,12 @@ static int takePictures(NSPasteboard *pb, NSString **why) {
     for (NSData *d in found) {
         if (gPending.count >= 4) { *why = @"Four pictures at most"; break; }
         NSString *f = storePicture(d);
-        if (f) { [gPending addObject:f]; n++; }
-        else if (!*why) *why = @"That picture could not be read";
+        if (!f) { if (!*why) *why = @"That picture could not be read"; continue; }
+        // ⌘V twice is one picture, not two: the same bytes are already waiting
+        NSData *mine = [NSData dataWithContentsOfFile:f options:NSDataReadingMappedIfSafe error:nil]; BOOL dup = NO;
+        for (NSString *p in gPending) if ([mine isEqual:[NSData dataWithContentsOfFile:p options:NSDataReadingMappedIfSafe error:nil]]) dup = YES;
+        if (dup) { [NSFileManager.defaultManager removeItemAtPath:f error:nil]; if (!*why) *why = @"That picture is already attached"; continue; }
+        [gPending addObject:f]; n++;
     }
     return n ? n : -1;
 }
@@ -220,14 +224,14 @@ static void appendNotes(NSMutableString *o, NSArray *notes) {   // each as an as
 }
 static void appendPictures(NSMutableString *o, NSArray *paths) {   // the pictures that went with a question, under its bubble
     for (NSString *p in [paths isKindOfClass:NSArray.class] ? paths : @[])
-        if ([p isKindOfClass:NSString.class] && ![p containsString:@"\n"] && ![p containsString:@")"]) [o appendFormat:@"![](%@)\n\n", p];
+        if ([p isKindOfClass:NSString.class] && ![p containsString:@"\n"] && ![p containsString:@")"]) [o appendFormat:@"![mine](%@)\n\n", p];
 }
 static NSString *buildText(void) {
     NSString *name; int kind = harnessKind(&name);
     NSMutableString *o = [NSMutableString string];
     if (kind == H_NONE)
         [o appendFormat:@"**No harness called “%@”.** Set `ai.harness` to `codex`, `claude`, `gemini` or `opencode` in the config (⌘,), or set `ai.command` to a command of your own.\n\n", escaped(name)];
-    if (!gTurns.count && !gRun && kind != H_NONE) {
+    if (!gTurns.count && !gRun && !gPending.count && kind != H_NONE) {
         NSString *who = kind == H_CUSTOM ? @"your `ai.command`" : [NSString stringWithFormat:@"`%@`, running on this Mac", name];
         [o appendFormat:@"::: center\n**Ask anything**, then ask what follows from it.\nAnswers come from %@.\n`ai.harness` in the config (⌘,) picks another.\n:::\n", who];
     }
@@ -251,6 +255,12 @@ static NSString *buildText(void) {
         appendNotes(o, gRun->notes);
         if (gRun->text.length) [o appendString:gRun->text];
     }
+    if (gPending.count && kind != H_NONE) {   // what is waiting to be sent, full size where the question will appear: seen, not guessed from a thumbnail
+        if (o.length && ![o hasSuffix:@"\n\n"]) [o appendString:@"\n\n"];
+        appendPictures(o, gPending);
+        BOOL many = gPending.count > 1;
+        [o appendFormat:@"::: draft\n%@. Type a question, or press ↩ to ask what %@.\n:::\n", many ? [NSString stringWithFormat:@"%d pictures attached", (int)gPending.count] : @"Picture attached", many ? @"they are" : @"it is"];
+    }
     return o;
 }
 static NSString *lastAnswer(void) {
@@ -272,9 +282,10 @@ static void restyle(void) {
     v->attachments = gPending.count ? [gPending copy] : nil;
     v->placeholder = gPending.count ? (gPending.count > 1 ? @"Ask about these pictures…" : @"Ask about this picture…") : gTurns.count || gRun ? @"Ask a follow-up…" : @"Ask anything…";
     v->verb = gRun ? nil : @"Ask";
-    v->altVerb = lastAnswer() && !gRun ? @"Paste Answer" : nil;
-    NSArray *more = gRun ? @[@[@"esc", @"Stop"]] : lastAnswer() ? @[@[@"⇧⌘C", @"Copy"], @[@"⌘N", @"New Chat"]] : gTurns.count ? @[@[@"⌘N", @"New Chat"]] : @[];
-    if (gPending.count) more = [@[@[@"⌫", gPending.count > 1 ? @"Remove Last Picture" : @"Remove Picture"]] arrayByAddingObjectsFromArray:more];
+    v->altVerb = lastAnswer() && !gRun && !gPending.count ? @"Paste Answer" : nil;
+    // with a picture waiting the footer is about the picture: ask, take it back, or start over
+    NSArray *more = gRun ? @[@[@"esc", @"Stop"]] : lastAnswer() && !gPending.count ? @[@[@"⇧⌘C", @"Copy"], @[@"⌘N", @"New Chat"]] : gTurns.count ? @[@[@"⌘N", @"New Chat"]] : @[];
+    if (gPending.count) more = [@[@[@"⌫", @"Remove Picture"]] arrayByAddingObjectsFromArray:more];
     v->more = more.count ? more : nil;
     NSMutableDictionary *k = [@{@"cmd+n": ^{ newChat(); }, @"cmd+shift+c": ^{ copyAnswer(); }} mutableCopy];
     if (gRun) k[@"escape"] = ^{ stopRun(); };   // only while something runs: otherwise esc leaves the view, as everywhere
@@ -781,6 +792,7 @@ static BOOL pastePictures(NSPasteboard *pb) {   // YES: the clipboard was a pict
     if (!n) return NO;
     if (n > 0) save();
     if (why) note(why); else changed();
+    if (gPending.count) uiTextEnd();
     return YES;
 }
 static void openView(NSString *question) {
@@ -806,11 +818,13 @@ static void openView(NSString *question) {
         if (!gPending.count) return;
         [NSFileManager.defaultManager removeItemAtPath:gPending.lastObject error:nil];
         [gPending removeLastObject]; save(); changed();
+        if (gPending.count) uiTextEnd();
     };
     v->closed = ^{ gView = nil; };   // a run carries on without the window: its answer is there on the next open
     gView = v; gDirty = YES;
     restyle();
     uiPush(v);
+    if (gPending.count) uiTextEnd();   // pictures are waiting: they are what this visit is about
     if (!question.length) return;
     if (ask(question)) { uiRefresh(); uiTextAnchor(); }
     else uiSetQuery(question);   // one is still being answered (or there is no harness): it waits in the box
