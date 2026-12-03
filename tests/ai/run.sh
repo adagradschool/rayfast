@@ -269,7 +269,18 @@ check "…but ones left from an earlier visit are dropped, files and all" '[[ $(
 touch -t 202001010000 $T/data/ai/attach/*/$pend[4]; clip pb-set-data public.png $T/shot.png; s=$(rf_snap "|paste")
 check "…and a paste from the launcher brings only its own picture" '[[ $(print -r -- $s | grep -c "^& ") == 1 && $s == *"| [draft] Picture attached."* ]]'
 rf_snap "@same|key=cmd+n" >/dev/null
-check "⌘N: the chat's pictures go with it" '[[ -z "$(att)" && "$(rf_snap "@same")" != *"${nl}& "* ]]'
+check "⌘N: the pictures that were waiting go, and the chat steps aside" '[[ "$(rf_snap "@same")" != *"${nl}& "* && "$(rf_snap "@same")" == *"⌘L Last Chat"* && "$(rf_snap "@same")" != *"[bubble]"* ]]'
+s=$(rf_snap "@same|key=cmd+l")
+check "⌘L brings the last chat back, its pictures with it" '[[ $s == *"| [bubble] what is in it${nl}| [image] "*".png "<->"x"<->"${nl}"* && $s == *"[bubble] What is this?"* ]]'
+n0=$(calls codex); rf_snap "why is the sky blue today|enter" >/dev/null; settled
+check "a question from the launcher starts a new chat, not a resumed one" '[[ $(print -r -- $s | grep -c "\[bubble\]") == 1 && $s == *"[bubble] why is the sky blue today"* && $(calls codex) == $((n0 + 1)) && "$(last codex)" != *"exec resume"* ]]'
+s=$(rf_snap "|cmd=ai.ask")
+check "the Ask AI command opens the chat as it was left" '[[ $s == *"[bubble] why is the sky blue today"* ]]'
+s=$(rf_snap "@same|key=cmd+l")
+check "⌘L from there: the one before, and ⌘L again: back" '[[ $s == *"[bubble] what is in it"* && $s != *"sky blue"* && "$(rf_snap "@same|key=cmd+l")" == *"[bubble] why is the sky blue today"* ]]'
+ask "and at night"
+check "a follow-up in the chat resumes its own session" '[[ "$(last codex)" == *"exec resume"* ]]'
+rf_snap "@same|key=cmd+n" >/dev/null; rf_snap "@same|key=cmd+n" >/dev/null
 clip pb-set-data public.png $T/shot.png
 s=$(rf_snap "what does this say|paste")
 check "⌘V in the launcher itself opens the chat with the picture, the words still typed" '[[ $s == "? what does this say [Ask about this picture…]"* && $s == *"${nl}& "*".png${nl}"* && $s == *"| [draft] Picture attached."* ]]'

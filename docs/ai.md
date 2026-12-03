@@ -16,7 +16,8 @@ the top of the empty launcher.
 | `⇧⌘C` | copy the last answer, as Markdown, and stay |
 | `⌘V` | with a picture on the clipboard: attach it to the next question (see [Pictures you send](#pictures-you-send)) |
 | `⌫` in an empty box | take the last attached picture away; with none, leave the chat |
-| `⌘N` | new chat |
+| `⌘N` | new chat; the one you leave is kept as your last chat |
+| `⌘L` | bring the last chat back (the one you were in takes its place, so `⌘L` again returns) |
 | `esc` | stop the answer that is arriving; otherwise leave the chat |
 | `↑` `↓`, page keys, `⌘↑` `⌘↓`, wheel | scroll |
 | click | open a link (web and mail links only) or a picture; on a copy button, copy |
@@ -28,8 +29,14 @@ button shows a tick when it has copied.
 Your question sits at the top of the view as a bubble and the answer fills in under it, as Markdown: headings, lists,
 tables, code. While it is on its way a spinner turns where it will appear, with what the harness is doing beside it
 when it says ("Searching the web"); the footer counts the seconds. A long answer is not chased: it stays where its
-first line is until you scroll. One conversation is kept, in `~/Library/Application Support/rayfast/ai/`: it is
-there the next time you open Ask AI, until `⌘N`. Hiding the launcher does not stop an answer in flight.
+first line is until you scroll. Hiding the launcher does not stop an answer in flight.
+
+**New chat or the same one.** A question typed in the launcher's own search box, or a picture pasted there, is taken
+to be about something new: it starts a new chat. The Ask AI command (`ask ai`, its hotkey, a pin) opens the chat as you
+left it, and what you type there is a follow-up. The chat you leave, by asking from the launcher or with `⌘N`, is not
+thrown away: it is kept as your last chat and `⌘L` brings it back, with a picture you had just pasted if there was
+one. Two chats are kept, this one and the last, in `~/Library/Application Support/rayfast/ai/`; a third replaces the
+older one.
 
 ### Choosing the harness
 
@@ -103,8 +110,8 @@ to the chat more than three minutes later, so it cannot ride along with a questi
 Text is still pasted as text. That includes text that comes with a picture of itself, as cells copied from a
 spreadsheet do; a web image copied with its address is taken as the picture.
 
-The picture is kept as a file in `~/Library/Application Support/rayfast/ai/attach/`, readable only by you, until `⌘N`
-starts a new chat. One that is not already a PNG or JPEG of at most 2000 px and about 3.5 MB is redrawn once to fit
+The picture is kept as a file in `~/Library/Application Support/rayfast/ai/attach/`, readable only by you, for as long
+as its chat is this one or the last one. One that is not already a PNG or JPEG of at most 2000 px and about 3.5 MB is redrawn once to fit
 (a TIFF, an HEIC, a 5K screenshot), because past that the models refuse a picture or shrink it themselves.
 
 | Harness | How the picture reaches it | Checked against the real one |

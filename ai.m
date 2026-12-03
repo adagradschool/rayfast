@@ -238,6 +238,7 @@ static void appendPictures(NSMutableString *o, NSArray *paths) {   // the pictur
     for (NSString *p in [paths isKindOfClass:NSArray.class] ? paths : @[])
         if ([p isKindOfClass:NSString.class] && ![p containsString:@"\n"] && ![p containsString:@")"]) [o appendFormat:@"![mine](%@)\n\n", p];
 }
+static BOOL hasPrev(void);
 static NSString *buildText(void) {
     NSString *name; int kind = harnessKind(&name);
     NSMutableString *o = [NSMutableString string];
@@ -245,7 +246,7 @@ static NSString *buildText(void) {
         [o appendFormat:@"**No harness called “%@”.** Set `ai.harness` to `codex`, `claude`, `gemini` or `opencode` in the config (⌘,), or set `ai.command` to a command of your own.\n\n", escaped(name)];
     if (!gTurns.count && !gRun && !gPending.count && kind != H_NONE) {
         NSString *who = kind == H_CUSTOM ? @"your `ai.command`" : [NSString stringWithFormat:@"`%@`, running on this Mac", name];
-        [o appendFormat:@"::: center\n**Ask anything**, then ask what follows from it.\nAnswers come from %@.\n`ai.harness` in the config (⌘,) picks another.\n:::\n", who];
+        [o appendFormat:@"::: center\n**Ask anything**, then ask what follows from it.\nAnswers come from %@.\n`ai.harness` in the config (⌘,) picks another.%@\n:::\n", who, hasPrev() ? @"\n⌘L brings back your last chat." : @""];
     }
     int n = 0;
     for (NSDictionary *t in gTurns) {
@@ -281,6 +282,7 @@ static NSString *lastAnswer(void) {
 }
 static void stopRun(void);
 static void newChat(void);
+static void lastChat(void);
 static void copyAnswer(void);
 // What the footer says and which keys the view has both follow the state, so they are set together whenever it changes.
 static void restyle(void) {
@@ -298,8 +300,9 @@ static void restyle(void) {
     // with a picture waiting the footer is about the picture: ask, take it back, or start over
     NSArray *more = gRun ? @[@[@"esc", @"Stop"]] : lastAnswer() && !gPending.count ? @[@[@"⇧⌘C", @"Copy"], @[@"⌘N", @"New Chat"]] : gTurns.count ? @[@[@"⌘N", @"New Chat"]] : @[];
     if (gPending.count) more = [@[@[@"⌫", @"Remove Picture"]] arrayByAddingObjectsFromArray:more];
+    if (!gRun && !gTurns.count && hasPrev()) more = [more arrayByAddingObject:@[@"⌘L", @"Last Chat"]];   // a new chat: the way back to the one before
     v->more = more.count ? more : nil;
-    NSMutableDictionary *k = [@{@"cmd+n": ^{ newChat(); }, @"cmd+shift+c": ^{ copyAnswer(); }} mutableCopy];
+    NSMutableDictionary *k = [@{@"cmd+n": ^{ newChat(); }, @"cmd+l": ^{ lastChat(); }, @"cmd+shift+c": ^{ copyAnswer(); }} mutableCopy];
     if (gRun) k[@"escape"] = ^{ stopRun(); };   // only while something runs: otherwise esc leaves the view, as everywhere
     v->keys = k;
 }
@@ -772,19 +775,64 @@ static BOOL ask(NSString *q) {
     changed();
     return YES;
 }
-static void newChat(void) {
+// A new chat does not throw the one before it away: that one steps aside into prev.plist, with its folders, and ⌘L
+// brings it back (lastChat). One is kept; the one it replaces is deleted.
+static NSString *prevPath(void) { return [aiDir() stringByAppendingPathComponent:@"prev.plist"]; }
+static BOOL hasPrev(void) { return [NSFileManager.defaultManager fileExistsAtPath:prevPath()]; }
+static void dropChat(NSString *chat) {   // a chat's own folders, nothing else
+    if (![chat isKindOfClass:NSString.class] || chat.length != 36) return;
+    [NSFileManager.defaultManager removeItemAtPath:[[aiDir() stringByAppendingPathComponent:@"work"] stringByAppendingPathComponent:chat] error:nil];
+    [NSFileManager.defaultManager removeItemAtPath:[[aiDir() stringByAppendingPathComponent:@"attach"] stringByAppendingPathComponent:chat] error:nil];
+}
+static void adopt(NSArray<NSString *> *pics) {   // pictures waiting in another chat come along into this one
+    for (NSString *p in pics) {
+        NSString *to = [attachDir() stringByAppendingPathComponent:p.lastPathComponent];
+        if ([NSFileManager.defaultManager moveItemAtPath:p toPath:to error:nil]) [gPending addObject:to];
+    }
+}
+static void startNew(BOOL carry) {
     load();
     stopRun();
-    NSString *old = [[aiDir() stringByAppendingPathComponent:@"work"] stringByAppendingPathComponent:gChat];
-    if (gChat.length == 36) {   // this chat's own folders, nothing else
-        [NSFileManager.defaultManager removeItemAtPath:old error:nil];
-        [NSFileManager.defaultManager removeItemAtPath:[[aiDir() stringByAppendingPathComponent:@"attach"] stringByAppendingPathComponent:gChat] error:nil];
-    }
+    NSArray *pics = carry ? [gPending copy] : @[];
+    if (!carry) for (NSString *p in gPending) [NSFileManager.defaultManager removeItemAtPath:p error:nil];
     [gPending removeAllObjects];
+    NSString *was = gChat;
+    if (gTurns.count) {
+        NSDictionary *old = [NSDictionary dictionaryWithContentsOfFile:prevPath()];
+        if (![old[@"chat"] isEqual:gChat]) dropChat(old[@"chat"]);
+        save();
+        [NSFileManager.defaultManager removeItemAtPath:prevPath() error:nil];
+        [NSFileManager.defaultManager moveItemAtPath:chatPath() toPath:prevPath() error:nil];
+    }
     [gTurns removeAllObjects]; gSession = gSessionOf = nil; gNote = nil;
     gChat = NSUUID.UUID.UUIDString.lowercaseString;
+    adopt(pics);
+    if (![[NSDictionary dictionaryWithContentsOfFile:prevPath()][@"chat"] isEqual:was]) dropChat(was);   // it was empty: nothing to keep
     save();
     changed();
+}
+static void newChat(void) { startNew(NO); }
+static void note(NSString *s);
+static void lastChat(void) {   // ⌘L: the chat before this one comes back, and this one (if anything was said in it) takes its place
+    load();
+    if (gRun) return;
+    NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:prevPath()];
+    if (![d[@"turns"] isKindOfClass:NSArray.class] || ![d[@"turns"] count]) { note(@"No earlier chat"); return; }
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray *pics = [gPending copy]; [gPending removeAllObjects];
+    NSString *was = gChat, *tmp = [prevPath() stringByAppendingString:@".swap"]; BOOL keep = gTurns.count > 0;
+    [fm removeItemAtPath:tmp error:nil];
+    if (keep) { save(); [fm moveItemAtPath:chatPath() toPath:tmp error:nil]; }
+    [fm removeItemAtPath:chatPath() error:nil];
+    [fm moveItemAtPath:prevPath() toPath:chatPath() error:nil];
+    if (keep) [fm moveItemAtPath:tmp toPath:prevPath() error:nil];
+    gTurns = nil; gSession = gSessionOf = nil; gNote = nil;
+    load();
+    adopt(pics);
+    if (!keep) dropChat(was);
+    save();
+    changed();
+    if (gPending.count) uiTextEnd(); else uiTextAnchor();
 }
 static void note(NSString *s) {
     gNote = s; changed();
@@ -806,6 +854,13 @@ static BOOL pastePictures(NSPasteboard *pb) {   // YES: the clipboard was a pict
     if (why) note(why); else changed();
     if (gPending.count) uiTextEnd();
     return YES;
+}
+// From the launcher's own search box a question, or a pasted picture, is about something new: it starts a new chat and
+// the last one steps aside (⌘L). The Ask AI command itself opens the chat as it was left, to carry it on.
+static void freshFromRoot(void) {
+    load();
+    dropStale();
+    if (!gRun && gTurns.count && harnessKind(NULL) != H_NONE) startNew(YES);
 }
 static void openView(NSString *question) {
     load();
@@ -865,7 +920,7 @@ static void search(NSString *q, const char *lq, NSMutableArray<Cmd *> *out) {
         c->verb = @"Open Chat"; c->score = s; [out addObject:c];
     }
     // whatever was typed can be the question: listed with Search Files under "Use … with…", never among the results
-    Cmd *f = mkCmd(nil, @"Ask AI", nil, @"✦", ^(BOOL alt) { openView(q); });
+    Cmd *f = mkCmd(nil, @"Ask AI", nil, @"✦", ^(BOOL alt) { freshFromRoot(); openView(q); });
     f->verb = @"Ask AI"; f->fallback = YES;
     f->lead = harnessKind(NULL) == H_NONE || [trim(rfSetting(@"ai.detect", @"on")).lowercaseString isEqual:@"off"] ? 0 : asksLike(q);
     [out addObject:f];
@@ -879,7 +934,7 @@ static BOOL pasteAtRoot(NSPasteboard *pb, NSString *typed) {
     NSString *why = nil;
     int n = takePictures(pb, &why);
     if (!n) return NO;
-    if (n > 0) save();
+    if (n > 0) { freshFromRoot(); save(); }
     openView(nil);
     if (trim(typed ?: @"").length) uiSetQuery(typed);
     if (why) note(why);
