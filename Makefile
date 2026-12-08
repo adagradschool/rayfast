@@ -4,10 +4,21 @@ OPT  := -fobjc-arc -Os -Wall -Wno-deprecated-declarations -mmacosx-version-min=1
 SRC  := $(wildcard *.m)
 LIBS := -framework Cocoa -framework Carbon -framework QuartzCore -framework IOSurface
 
+RUNTIME := build/extension-runtime
+HOST := $(APP)/Contents/Resources/extensions
 all: $(BIN)
 
-$(BIN): $(SRC) rf.h Info.plist
+extensions/node_modules/.rayfast-lock: extensions/package-lock.json extensions/package.json
+	cd extensions && npm ci --no-audit --no-fund
+	touch $@
+
+$(RUNTIME)/host.cjs: $(wildcard extensions/*.cjs) extensions/build.mjs extensions/node_modules/.rayfast-lock
+	cd extensions && node build.mjs ../$(RUNTIME)
+
+$(BIN): $(SRC) rf.h Info.plist extensions/runtime.sh $(RUNTIME)/host.cjs
 	@mkdir -p $(APP)/Contents/MacOS
+	@mkdir -p $(HOST)
+	cp -p extensions/runtime.sh $(RUNTIME)/host.cjs "$(RUNTIME)/Third-party notices.txt" $(HOST)/
 	cp Info.plist $(APP)/Contents/Info.plist
 	clang $(OPT) $(SRC) -o $@ $(LIBS) -Wl,-dead_strip
 	strip -x $@

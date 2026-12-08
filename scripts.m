@@ -111,30 +111,6 @@ static NSString *sGlyph(Script *s) {
 // size): after a respawn it is mapped, not decoded (16 decodes cost ~9 ms, 16 maps a fraction of one).
 #define ICON_PX 48
 static NSMutableDictionary *gImages;   // resolved path -> CGImage or NSNull, for this shown session only
-static id tileImage(NSData *d) {
-    static CGColorSpaceRef cs; if (!cs) cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGDataProviderRef dp = CGDataProviderCreateWithCFData((__bridge CFDataRef)d);
-    id im = CFBridgingRelease(CGImageCreate(ICON_PX, ICON_PX, 8, 32, ICON_PX * 4, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little,
-                                            dp, NULL, false, kCGRenderingIntentDefault));
-    CGDataProviderRelease(dp);
-    return im;
-}
-static NSData *decodeTile(NSString *p) {   // the image fitted and centred in a transparent ICON_PX square, or nil
-    CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:p], NULL);
-    if (!src) return nil;
-    CGImageRef t = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)@{
-        (id)kCGImageSourceThumbnailMaxPixelSize: @ICON_PX, (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-        (id)kCGImageSourceCreateThumbnailWithTransform: @YES});
-    CFRelease(src);
-    if (!t) return nil;
-    NSMutableData *px = [NSMutableData dataWithLength:ICON_PX * ICON_PX * 4];
-    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef g = CGBitmapContextCreate(px.mutableBytes, ICON_PX, ICON_PX, 8, ICON_PX * 4, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
-    size_t w = CGImageGetWidth(t), h = CGImageGetHeight(t);
-    if (g) CGContextDrawImage(g, CGRectMake((ICON_PX - (double)w) / 2, (ICON_PX - (double)h) / 2, w, h), t);
-    CGContextRelease(g); CGColorSpaceRelease(cs); CGImageRelease(t);
-    return g ? px : nil;
-}
 static id sImage(Script *s) {
     NSString *i = s->meta[@"icon"];
     if (i.length < 2 || [i rangeOfComposedCharacterSequenceAtIndex:0].length == i.length || [i containsString:@"://"]) return nil;
@@ -152,13 +128,13 @@ static id sImage(Script *s) {
     NSString *dir = [rfDataDir() stringByAppendingPathComponent:@"script-icons"], *f = [dir stringByAppendingFormat:@"/%016llx", h];
     NSData *d = [NSData dataWithContentsOfFile:f options:NSDataReadingMappedAlways error:nil];
     if (d.length != ICON_PX * ICON_PX * 4) {   // not cached yet (or torn): decode, then write it whole under a temporary name
-        if (!(d = decodeTile(p))) return nil;
+        if (!(d = rfFileIconPixels(p))) return nil;
         NSFileManager *fm = NSFileManager.defaultManager;   // edited images leave old tiles behind: past 512, start over
         if ([fm contentsOfDirectoryAtPath:dir error:nil].count > 512) [fm removeItemAtPath:dir error:nil];
         if (![fm fileExistsAtPath:dir]) [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
         [d writeToFile:f atomically:YES];
     }
-    return gImages[p] = tileImage(d);
+    return gImages[p] = rfIconImage(d);
 }
 
 #pragma mark running
