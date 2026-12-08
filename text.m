@@ -7,7 +7,8 @@
 
 enum { B_PARA, B_HEAD, B_CODE, B_ITEM, B_QUOTE, B_RULE, B_TABLE, B_DIV, B_IMAGE };
 // "::: name" … ":::" (a fenced div, as in pandoc) is how a view says more than Markdown can: bubble = something the
-// reader said (right-aligned, on a tinted pill), center = a note in the middle of an empty view, dim = an aside.
+// reader said (right-aligned, on a tinted pill), center = a note in the middle of an empty view, dim = an aside,
+// draft = a small right-aligned line about what the reader is about to send.
 // "::: copy" with an id inside is a copy button for something only the view can name (a whole answer): a click hands
 // the id to View->action. Code blocks, bubbles and images carry a copy button of their own.
 static BOOL isBubble(NSString *cls) { return [cls isEqual:@"bubble"]; }
@@ -143,7 +144,7 @@ static BOOL isRule(NSString *t) {
 static BOOL isFence(NSString *t) { return [t hasPrefix:@"```"] || [t hasPrefix:@"~~~"]; }
 static NSString *divClass(NSString *t) {   // "::: bubble" → "bubble"; nil for anything else (a lone ":::" ends one)
     NSString *c = [t hasPrefix:@":::"] ? trim([t substringFromIndex:3]) : nil;
-    return [@[@"bubble", @"center", @"dim", @"copy"] containsObject:c ?: @""] ? c : nil;
+    return [@[@"bubble", @"center", @"dim", @"copy", @"draft"] containsObject:c ?: @""] ? c : nil;
 }
 // "![alt](/path/to/picture.png)" alone on a line, the file on this Mac: shown as the picture. (Anything else written
 // that way, a web address included, stays a link: nothing is fetched.)
@@ -256,7 +257,7 @@ static NSArray<TBlock *> *parse(NSString *md) {
             [out addObject:mk(B_DIV, 0, [body componentsJoinedByString:@"\n"], cls)];
             continue;
         }
-        if (imagePath(t)) { [out addObject:mk(B_IMAGE, 0, imagePath(t), nil)]; i++; continue; }
+        if (imagePath(t)) { [out addObject:mk(B_IMAGE, 0, imagePath(t), [t hasPrefix:@"![mine]"] ? @"mine" : nil)]; i++; continue; }   // "![mine](…)": the reader's own picture, on their side
         int h = headLevel(t);
         if (h) {
             NSString *s = trim([t substringFromIndex:h]);
@@ -326,7 +327,7 @@ static void layout(TBlock *b, CGFloat width) {
     case B_IMAGE: {
         NSSize z;
         b->img = thumb(b->src, &z);
-        if (b->img) { b->w = z.width; b->h = z.height; }
+        if (b->img) { b->w = z.width; b->h = z.height; if (b->marker) b->x = PADX + avail - b->w; }
         else { b->str = rich([NSString stringWithFormat:@"The picture is no longer there: %@", b->src.lastPathComponent], BODY, NSFontWeightRegular, dim, 0); b->h = heightOf(b->str, b->w); }
         break;
     }
@@ -344,6 +345,10 @@ static void layout(TBlock *b, CGFloat width) {
                 NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new]; ps.alignment = NSTextAlignmentCenter; ps.lineSpacing = 7;
                 [m addAttribute:NSParagraphStyleAttributeName value:ps range:NSMakeRange(0, m.length)];
                 b->x = PADX + 70; b->w = avail - 140;
+            } else if ([b->marker isEqual:@"draft"]) {   // a line about what is waiting to be sent: small, on the reader's side
+                m = [rich(b->src, 12.5, NSFontWeightRegular, dim, 0) mutableCopy];
+                NSMutableParagraphStyle *ps = [NSMutableParagraphStyle new]; ps.alignment = NSTextAlignmentRight;
+                [m addAttribute:NSParagraphStyleAttributeName value:ps range:NSMakeRange(0, m.length)];
             }
             b->str = m; b->h = heightOf(m, b->w);
         }
@@ -413,7 +418,7 @@ static void layout(TBlock *b, CGFloat width) {
 // Where a block's copy button is (a 14 pt glyph; y is the block's top), or NSZeroRect when it has none.
 static NSRect copyRect(TBlock *b, CGFloat y, CGFloat width) {
     if (b->kind == B_CODE) return NSMakeRect(width - PADX - 12 - 14, y + 10, 14, 14);
-    if (b->kind == B_IMAGE && b->img) return NSMakeRect(b->x + b->w + 12, y + 4, 14, 14);
+    if (b->kind == B_IMAGE && b->img) return NSMakeRect(b->marker ? b->x - 12 - 14 : b->x + b->w + 12, y + 4, 14, 14);
     if (b->kind == B_DIV && isBubble(b->marker)) return NSMakeRect(b->x + b->w + 14 - 14 - 8, y + b->h - 14, 14, 14);   // under the pill, at its right end
     if (b->kind == B_DIV && isCopy(b->marker)) return NSMakeRect(PADX + 1, y + 2, 14, 14);
     return NSZeroRect;

@@ -54,6 +54,10 @@ int uiEval(int argc, const char **argv);
                                // uiHideAndPaste(), uiPush() or uiRefresh()
     BOOL fallback;             // root query only: not ranked among the results but listed under "Use “query” with…", after
                                // Search Files, whatever was typed (the query is this command's input)
+    int lead;                  // with fallback: how likely this is what was meant, from the words alone. 2 = the "Use … with…"
+                               // section moves above the results with this row first and selected, unless something
+                               // matched as it is spelled or the query is a conversion; 1 = only when nothing else
+                               // matched at all; 0 = it stays where it is
     NSDictionary<NSString *, void (^)(void)> *keys;   // optional more actions on the selected row, by combo in config
                                // syntax ("cmd+shift+p", "ctrl+x"); checked before the launcher's own keys. Name them in the
                                // view's hint. After uiRefresh() the selection stays at the same position
@@ -83,6 +87,10 @@ Cmd *mkCmd(NSString *cid, NSString *title, NSString *sub, NSString *glyph, void 
     // "![alt](/path/picture.png)" alone on a line shows a picture from this Mac (a click opens it).
     void (^action)(NSString *id);
     NSArray<NSArray<NSString *> *> *more;   // which of those to show in the footer, after ↩ and ⌘↩: @[@[@"⌘N", @"New Chat"], …]
+    // ⌘V in the search box is offered to the view first: YES = taken (a picture, say), NO = its text is pasted as usual.
+    BOOL (^paste)(NSPasteboard *pb);
+    NSArray<NSString *> *attachments;       // pictures (paths) waiting to go with what is typed: small, at the right of the search box
+    void (^unattach)(void);                 // ⌫ in an empty search box while there are attachments: take the last one away
     BOOL busy;                              // more text is on its way: a spinner turns under the last block, where it will appear
     NSString *busyNote;                     // optional, beside the spinner: what is happening ("Searching the web")
 }
@@ -94,6 +102,7 @@ typedef struct {
     void (*search)(NSString *q, const char *lq, NSMutableArray<Cmd *> *out);  // root query (trimmed; lq = lowercased UTF-8): add matching rows with ->score set
     BOOL (*run)(NSString *cid);                                               // a hotkey bound to cmd:<cid> was pressed (launcher usually hidden)
     int (*cli)(int argc, const char **argv);                                  // `rayfast --run <name> args…`: headless entry for tests (no window, no hotkeys, no config)
+    BOOL (*paste)(NSPasteboard *pb, NSString *typed);                         // ⌘V at the root: YES = taken (open your view with it; typed is what the search box holds), NO = not yours
 } RFModule;
 void rfAddModule(const RFModule *m);
 #define RF_MODULE(m) __attribute__((constructor)) static void rfModuleInit(void) { rfAddModule(&(m)); }
@@ -107,6 +116,7 @@ void uiPush(View *v);         // show a view (one level: pushing replaces the cu
 void uiPop(void);
 void uiRefresh(void);         // recompute the visible rows, or a text view's text (async results arrived)
 void uiSetQuery(NSString *q); // replace what is typed in the search box (a text view clears it after ↩)
+void uiTextEnd(void);         // scroll a text view to its end: what was just added there (a pasted picture) is in view
 void uiTextAnchor(void);      // scroll a text view so its last bubble is at the top (its end, without one): the view's own ↩ just added it
 void uiOpenURL(NSString *url);   // hide, then open in the default browser (tests: RF_NOOPEN=1 only records it in the snapshot)
 void uiBusy(int delta);       // +1 while work must outlive the launcher window (a running script): holds off the respawn; -1 when done

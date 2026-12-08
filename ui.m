@@ -687,6 +687,7 @@ static const int MAXAPPS = 40;
 @interface Panel : NSPanel
 @end
 static void needsRender(void);
+static BOOL offerPaste(NSPasteboard *pb);   // ⌘V: the view's, or at the root a module's, first refusal (a picture for Ask AI)
 // A one-line text input that implements NSTextInputClient itself. NSTextField would build a full TextKit
 // field editor, which was ~30 ms of a cold first show; this keeps IME / dead keys / emoji working without it.
 static NSString *gPlaceholder = @"Search for apps and conversions…";
@@ -795,7 +796,8 @@ static NSString *masked(NSString *s) { return gSecure ? [@"" stringByPaddingToLe
 - (void)copy:(id)x { if (sel.length && !gSecure) { [NSPasteboard.generalPasteboard clearContents]; [NSPasteboard.generalPasteboard setString:[text substringWithRange:sel] forType:NSPasteboardTypeString]; } }
 - (void)cut:(id)x { if (sel.length) { [self copy:x]; [self replace:sel with:@""]; [self changed]; } }
 - (void)paste:(id)x {
-    NSString *s = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+    if (offerPaste(rfPasteboard())) return;
+    NSString *s = [rfPasteboard() stringForType:NSPasteboardTypeString];
     if (!s) return;
     s = [[s componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet] componentsJoinedByString:@" "];
     [self replace:sel with:s]; [self changed];
@@ -822,7 +824,7 @@ static NSString *masked(NSString *s) { return gSecure ? [@"" stringByPaddingToLe
     IOSurfaceRef surf[2]; int cur; CGFloat scale; BOOL dirty;
     BOOL prepared; time_t cfgSeen;   // prepared: surface already holds the empty-launcher frame
     BOOL shown;                      // logically visible (tracked explicitly; the hide/show path owns it)
-    CALayer *base, *caret, *logo, *pics; NSMutableArray<CALayer *> *iconLayers;
+    CALayer *base, *caret, *logo, *pics, *atts; NSMutableArray<CALayer *> *iconLayers;
     NSMutableArray<App *> *apps; NSArray<Item *> *rows; int sel;
     App *recording; BOOL hiding;
     BOOL fileMode, searching; NSString *fileQuery; NSArray<Item *> *fileRows; NSTask *mdTask; int fileGen;   // file search
@@ -833,6 +835,7 @@ static NSString *masked(NSString *s) { return gSecure ? [@"" stringByPaddingToLe
     double lastScan;
 }
 - (BOOL)handleKey:(NSEvent *)e;
+- (BOOL)deleteOnEmpty;
 - (void)activateSelected;
 - (Binding *)bindingFor:(NSString *)path;
 - (void)makePanel;
@@ -1311,6 +1314,8 @@ static void scanDir(NSMutableArray *out, NSMutableSet *seen, const char *dir, in
             [self pushView:v];
         }
         if ([p isEqual:@"refresh"]) uiRefresh();
+        if ([p isEqual:@"paste"]) [field paste:nil];                    // ⌘V
+        if ([p isEqual:@"delete"] && ![self deleteOnEmpty]) { NSString *s = field.stringValue; if (s.length) { field.stringValue = [s substringToIndex:s.length - 1]; [self refresh]; } }   // ⌫
         if ([p hasPrefix:@"click="]) { NSArray *xy = [[p substringFromIndex:6] componentsSeparatedByString:@","]; if (xy.count == 2) [list clickAt:NSMakePoint([xy[0] doubleValue], [xy[1] doubleValue])]; }
         if ([p hasPrefix:@"q="]) { field.stringValue = [p substringFromIndex:2]; [self refresh]; }   // type, staying in file mode
         if ([p hasPrefix:@"cmd="]) uiRunCommand([p substringFromIndex:4]);   // as if its hotkey was pressed
@@ -1335,6 +1340,7 @@ static void scanDir(NSMutableArray *out, NSMutableSet *seen, const char *dir, in
         if (view->altVerb) [txt appendFormat:@"⌘↩ %@\n", view->altVerb];
         for (NSArray<NSString *> *a in view->more) if (a.count >= 2) [txt appendFormat:@"%@ %@\n", a[0], a[1]];
     }
+    for (NSString *a in view ? view->attachments : nil) [txt appendFormat:@"& %@\n", a.lastPathComponent];   // pictures waiting in the search bar
     if (opened) { [txt appendFormat:@"@ %@\n", opened]; opened = nil; }
     if (view && view->hint) [txt appendFormat:@"= %@\n", view->hint];
     [txt writeToFile:[snapBase stringByAppendingString:@".txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
@@ -1351,6 +1357,13 @@ static void scanDir(NSMutableArray *out, NSMutableSet *seen, const char *dir, in
     IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
     CGContextScaleCTM(out, scale, scale);
     for (CALayer *l in [iconLayers arrayByAddingObject:logo]) if (!l.hidden && l.contents) CGContextDrawImage(out, l.frame, (__bridge CGImageRef)l.contents);
+    if (atts && !atts.hidden) for (CALayer *l in atts.sublayers) if (l.contents) {   // attachments in the search bar
+        CGRect f = CGRectOffset(l.frame, atts.frame.origin.x, atts.frame.origin.y);
+        CGContextSaveGState(out);
+        CGPathRef rr = CGPathCreateWithRoundedRect(f, 6, 6, NULL); CGContextAddPath(out, rr); CGContextClip(out); CGPathRelease(rr);
+        CGContextDrawImage(out, f, (__bridge CGImageRef)l.contents);
+        CGContextRestoreGState(out);
+    }
     if (pics && !pics.hidden) {   // a text view's pictures, cut off where the list ends
         CGContextSaveGState(out); CGContextClipToRect(out, pics.frame);
         for (CALayer *l in pics.sublayers) if (!l.hidden && l.contents) {
@@ -1431,6 +1444,20 @@ static void drawView(NSView *v, CGContextRef c) {
     CGContextRestoreGState(c);
 }
 // Paint everything gray into the back surface, then swap it in and position the colour layers.
+// An attachment at the size it is shown in the search bar: decoded once per file, small, and gone with the respawn.
+static id attachmentThumb(NSString *path) {
+    static NSMutableDictionary *cache; if (!cache) cache = [NSMutableDictionary dictionary];
+    id hit = cache[path];
+    if (!hit) {
+        CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], NULL);
+        CGImageRef im = src ? CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)@{
+            (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES, (id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+            (id)kCGImageSourceThumbnailMaxPixelSize: @144}) : NULL;
+        if (src) CFRelease(src);
+        if (im) hit = cache[path] = CFBridgingRelease(im);
+    }
+    return hit;
+}
 - (void)render {
     if (!panel) return;
     dirty = NO;
@@ -1497,6 +1524,28 @@ static void drawView(NSView *v, CGContextRef c) {
             pics.sublayers[i].contents = vis[i][0];
         }
     } else if (pics.sublayers.count) pics.sublayers = nil;   // let go of the pixels
+    // A view's attachments (pictures pasted for Ask AI): small colour layers at the right end of the search bar.
+    NSArray<NSString *> *ap = view ? view->attachments : nil;
+    if (ap.count && !atts) {
+        atts = [CALayer layer]; atts.actions = @{@"bounds": NSNull.null, @"position": NSNull.null, @"hidden": NSNull.null, @"sublayers": NSNull.null};
+        [canvas.layer insertSublayer:atts above:base];
+    }
+    atts.hidden = !ap.count;
+    if (ap.count) {
+        atts.frame = CGRectMake(0, H - SH, W, SH);
+        while (atts.sublayers.count > ap.count) [atts.sublayers.lastObject removeFromSuperlayer];
+        while (atts.sublayers.count < ap.count) {
+            CALayer *l = [CALayer layer]; l.cornerRadius = 6; l.masksToBounds = YES; l.contentsGravity = kCAGravityResizeAspectFill;
+            l.borderWidth = 0.5; l.actions = @{@"contents": NSNull.null, @"position": NSNull.null, @"bounds": NSNull.null};
+            [atts addSublayer:l];
+        }
+        for (NSUInteger i = 0; i < ap.count; i++) {   // the last one pasted is the rightmost
+            CALayer *l = atts.sublayers[i];
+            l.frame = CGRectMake(W - 20 - (ap.count - i) * 40 + 4, (SH - 36) / 2, 36, 36);
+            l.contents = attachmentThumb(ap[i]);
+            [panel.effectiveAppearance performAsCurrentDrawingAppearance:^{ l.borderColor = NSColor.separatorColor.CGColor; }];
+        }
+    } else if (atts.sublayers.count) atts.sublayers = nil;
     // The spinner is a layer turned by the render server, like the caret's blink: while it spins nothing is repainted.
     BOOL spinning = doc && view->busy;
     CGFloat st = spinning ? [self spinnerTop] : 0;
@@ -1693,13 +1742,15 @@ static void drawView(NSView *v, CGContextRef c) {
         Item *c = convertQuery(q);
         if (c) { [out addObject:mkItem(K_HEADER, @"Calculator", nil, nil, nil)]; [out addObject:c]; }
         NSMutableArray *scored = [NSMutableArray array];
+        int best = 0;   // the best match on the words alone (no bonus for use): 600 and up is a name typed as it is spelled
         for (App *a in apps) {
             int s = scoreMatch(a->lname, lq);
-            if (s > 0) [scored addObject:@[@(s + MIN(a->uses, 30) * 12), a]];
+            if (s > 0) { [scored addObject:@[@(s + MIN(a->uses, 30) * 12), a]]; best = MAX(best, s); }
         }
         NSMutableArray<Cmd *> *cmds = [NSMutableArray array];   // modules' rows rank among the apps
         for (int i = 0; i < gModN; i++) if (gMods[i]->search) gMods[i]->search(trim(q), lq, cmds);
-        for (Cmd *cm in cmds) if (!cm->fallback) [scored addObject:@[@(cm->score), cm]];
+        for (Cmd *cm in cmds) if (!cm->fallback) { [scored addObject:@[@(cm->score), cm]]; best = MAX(best, cm->score); }
+        NSUInteger resultsAt = out.count;
         [scored sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSArray *x, NSArray *y) { return [y[0] compare:x[0]]; }];
         BOOL header = NO;
         for (NSUInteger i = 0; i < MIN((NSUInteger)MAXAPPS, scored.count); i++) {
@@ -1727,10 +1778,17 @@ static void drawView(NSView *v, CGContextRef c) {
         // fallback, like Raycast's: always last, so it's the selected row when nothing else matched
         NSString *tq = trim(q);
         if (tq.length > 32) tq = [[tq substringToIndex:31] stringByAppendingString:@"…"];
-        [out addObject:mkItem(K_HEADER, [NSString stringWithFormat:@"Use “%@” with…", tq], nil, nil, nil)];
+        // …unless a module says the words read as its input (Cmd->lead: a question, for Ask AI) and nothing here
+        // contradicts it: then the section goes first, that row leading, and ↩ takes it.
+        Cmd *lead = nil;
+        for (Cmd *cm in cmds) if (cm->fallback && cm->lead > (lead ? lead->lead : 0)) lead = cm;
+        if (lead && (c || (lead->lead >= 2 ? best >= 600 : out.count > resultsAt))) lead = nil;
+        NSMutableArray *fb = [NSMutableArray arrayWithObject:mkItem(K_HEADER, [NSString stringWithFormat:@"Use “%@” with…", tq], nil, nil, nil)];
+        if (lead) [fb addObject:cmdItem(lead)];
         Item *fs = mkItem(K_ACTION, @"Search Files", wantDigup() ? @"DigUp" : @"Spotlight", nil, @"⌕"); fs->action = @selector(enterFileMode);
-        [out addObject:fs];
-        for (Cmd *cm in cmds) if (cm->fallback) [out addObject:cmdItem(cm)];   // modules that take any query (Cmd->fallback)
+        [fb addObject:fs];
+        for (Cmd *cm in cmds) if (cm->fallback && cm != lead) [fb addObject:cmdItem(cm)];   // modules that take any query (Cmd->fallback)
+        [out insertObjects:fb atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(lead ? 0 : out.count, fb.count)]];
     }
     rows = out;
     sel = -1;
@@ -2165,6 +2223,13 @@ static NSString *digupWhere(NSDictionary *h) {
     }
     return NO;
 }
+// ⌫ with nothing typed: a view's last attachment goes first, then the view (or file search) itself
+- (BOOL)deleteOnEmpty {
+    if (!(fileMode || view) || setupMode || field.stringValue.length) return NO;
+    if (view && view->attachments.count && view->unattach) { view->unattach(); return YES; }
+    [self back];
+    return YES;
+}
 - (BOOL)handleKey:(NSEvent *)e {
     if (recording) { [self finishRecording:e]; return YES; }
     { NSEventModifierFlags f = e.modifierFlags;
@@ -2175,7 +2240,7 @@ static NSString *digupWhere(NSDictionary *h) {
     switch (e.keyCode) {
     case 53: [self back]; return YES;   // esc backs out first
     case 36: case 76: if (m == NSEventModifierFlagCommand) [self activateAlt]; else [self activateSelected]; return YES;
-    case 51: if ((fileMode || view) && !setupMode && !m && !field.stringValue.length) { [self back]; return YES; } break;
+    case 51: if (!m && [self deleteOnEmpty]) return YES; break;
     case 48: if (fileMode && !m) { [self switchProvider]; return YES; } break;   // ⇥ switches file search provider
     case 125: if (doc && m == NSEventModifierFlagCommand) { [self scrollText:1e9]; return YES; } [self moveSel:1]; return YES;
     case 126: if (doc && m == NSEventModifierFlagCommand) { [self scrollText:-1e9]; return YES; } [self moveSel:-1]; return YES;
@@ -2245,10 +2310,23 @@ NSPasteboard *rfPasteboard(void) { return getenv("RF_PASTEBOARD") ? [NSPasteboar
 void uiHide(void) { [gR hide]; }
 void uiPush(View *v) { [gR pushView:v]; }
 void uiPop(void) { if (gR->view) { [gR closeView]; [gR refresh]; } }
+static BOOL offerPaste(NSPasteboard *pb) {
+    R *r = gR;
+    if (!r || r->recording || r->fileMode || r->setupMode) return NO;
+    if (r->view) return r->view->paste && r->view->paste(pb);
+    NSString *typed = r->field.stringValue;
+    for (int i = 0; i < gModN; i++) if (gMods[i]->paste && gMods[i]->paste(pb, typed)) return YES;
+    return NO;
+}
 void uiSetQuery(NSString *q) { if (!gR || gR->recording) return; gR->field.stringValue = q ?: @""; [gR refresh]; }
 void uiTextAnchor(void) {
     if (!gR || !gR->doc) return;
     gR->list->off = gR->doc.anchor >= 0 ? gR->doc.anchor : MAX(0, [gR textHeight] - gR->list.bounds.size.height);
+    [gR redraw];
+}
+void uiTextEnd(void) {
+    if (!gR || !gR->doc) return;
+    gR->list->off = MAX(0, [gR textHeight] - gR->list.bounds.size.height);
     [gR redraw];
 }
 void uiOpenURL(NSString *url) {
