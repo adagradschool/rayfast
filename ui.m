@@ -822,7 +822,7 @@ static NSString *masked(NSString *s) { return gSecure ? [@"" stringByPaddingToLe
     IOSurfaceRef surf[2]; int cur; CGFloat scale; BOOL dirty;
     BOOL prepared; time_t cfgSeen;   // prepared: surface already holds the empty-launcher frame
     BOOL shown;                      // logically visible (tracked explicitly; the hide/show path owns it)
-    CALayer *base, *caret, *logo, *pics; NSMutableArray<CALayer *> *iconLayers;
+    CALayer *base, *caret, *logo, *pics, *spinningLayer; NSMutableArray<CALayer *> *iconLayers;
     NSMutableArray<App *> *apps; NSArray<Item *> *rows; int sel;
     App *recording; BOOL hiding;
     BOOL fileMode, searching; NSString *fileQuery; NSArray<Item *> *fileRows; NSTask *mdTask; int fileGen;   // file search
@@ -984,6 +984,7 @@ static CGFloat drawLabelRTL(NSString *s, NSDictionary *a, CGFloat x, CGFloat mid
 }
 - (void)scrollWheel:(NSEvent *)e { [gR->list scrollBy:e]; }
 @end
+void uiRedraw(void) { if (gR && gR->shown) needsRender(); }
 static void needsRender(void) {
     if (!gR || gR->dirty) return;
     gR->dirty = YES;
@@ -1056,10 +1057,12 @@ static void needsRender(void) {
             y += h; continue;
         }
         NSRect ic = NSMakeRect(20, y + 8, 24, 24);
+        id rowIcon = it->cmd ? it->cmd->icon : nil;
+        if (!rowIcon && it->cmd && it->cmd->visibleIcon) rowIcon = it->cmd->visibleIcon();
         if (it->app) {
             if (y + 8 >= 0 && y + 32 <= vh) [gIconSlots addObject:@[it->app, [NSValue valueWithRect:ic]]];   // icons are colour: own layers
-        } else if (it->cmd && it->cmd->icon) {
-            if (y + 8 >= 0 && y + 32 <= vh) [gIconSlots addObject:@[it->cmd, [NSValue valueWithRect:ic]]];
+        } else if (rowIcon) {
+            if (y + 8 >= 0 && y + 32 <= vh) [gIconSlots addObject:@[rowIcon, [NSValue valueWithRect:ic], @(it->cmd->spinning)]];
         } else {
             [NSColor.controlAccentColor setFill];
             [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(ic, 1, 1) xRadius:6 yRadius:6] fill];
@@ -1464,6 +1467,7 @@ static void drawView(NSView *v, CGContextRef c) {
     base.contents = (__bridge id)s;
     NSRect lf = list.frame;
     NSUInteger n = 0;
+    CALayer *activeSpinner = nil;
     for (NSArray *slot in gIconSlots) {
         if (n == iconLayers.count) {
             CALayer *l = [CALayer layer]; l.actions = @{@"contents": NSNull.null, @"position": NSNull.null, @"bounds": NSNull.null, @"hidden": NSNull.null};
@@ -1472,9 +1476,17 @@ static void drawView(NSView *v, CGContextRef c) {
         CALayer *l = iconLayers[n++];
         NSRect r = [slot[1] rectValue];   // list coords (flipped)
         l.frame = CGRectMake(lf.origin.x + r.origin.x, NSMaxY(lf) - NSMaxY(r), r.size.width, r.size.height);
-        l.contents = [slot[0] isKindOfClass:Cmd.class] ? ((Cmd *)slot[0])->icon : iconFor(slot[0]);
+        l.contents = [slot[0] isKindOfClass:App.class] ? iconFor(slot[0]) : slot[0];
+        BOOL animateIcon = slot.count > 2 && [slot[2] boolValue] && !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+        if (animateIcon) activeSpinner = l;
+        if (animateIcon && l != spinningLayer) {
+            CABasicAnimation *turn = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+            turn.fromValue = @0; turn.toValue = @(-2 * M_PI); turn.duration = 1.0; turn.repeatCount = HUGE_VALF;
+            [l addAnimation:turn forKey:@"spin"];
+        }
         l.hidden = NO;
     }
+    if (activeSpinner != spinningLayer) { [spinningLayer removeAnimationForKey:@"spin"]; spinningLayer = activeSpinner; }
     for (; n < iconLayers.count; n++) iconLayers[n].hidden = YES;
     // A text view's pictures are colour layers too, inside one that clips them to the list as they scroll.
     NSArray *vis = doc ? [doc imagesAt:list->off height:lf.size.height] : @[];
@@ -1604,7 +1616,7 @@ static void drawView(NSView *v, CGContextRef c) {
     [self leaveFileMode]; [self closeView]; setupMode = NO;
     view = v; gSecure = v->secure;
     gPlaceholder = v->placeholder ?: gPlaceholder;
-    field.stringValue = @"";
+    field.stringValue = v->initialQuery ?: @"";
     [self refresh];
     if (doc) uiTextAnchor();   // a text view opens on the latest: its last bubble at the top, or its end
 }
@@ -1658,7 +1670,7 @@ static void drawView(NSView *v, CGContextRef c) {
     }
     doc = nil; docSrc = nil;
     if (view) {
-        NSArray<Cmd *> *cs = view->rows ? view->rows(trim(q)) : nil;
+        NSArray<Cmd *> *cs = view->rows ? view->rows(view->rawQuery ? q : trim(q)) : nil;
         [out addObject:mkItem(K_HEADER, view->title ?: @"", nil, nil, nil)];
         for (Cmd *c in cs) [out addObject:cmdItem(c)];
     } else if (fileMode) {
@@ -2095,6 +2107,7 @@ static NSString *digupWhere(NSDictionary *h) {
 // esc: out of the innermost thing first
 - (void)back {
     if (setupMode) [self cancelSetup];
+    else if (view && view->back) view->back();
     else if (view) { [self closeView]; [self refresh]; }
     else if (fileMode) { [self leaveFileMode]; [self refresh]; }
     else [self hide];

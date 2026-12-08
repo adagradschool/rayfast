@@ -1,0 +1,8 @@
+{
+  "name": "rayfast-extension-host",
+  "private": true,
+  "dependencies": {
+    "@openray/api-shim": "0.1.0",
+    "esbuild": "0.27.7"
+  }
+}

@@ -47,6 +47,8 @@ int uiEval(int argc, const char **argv);
     NSString *title, *sub;
     NSString *glyph;           // one character for the icon tile (white on the accent colour; the window itself is grayscale)
     id icon;                   // or a CGImageRef, shown in colour in its own small layer
+    id (^visibleIcon)(void);   // resolve only while the row is onscreen
+    BOOL spinning;             // rotate this row’s icon while work is in progress
     NSString *type;            // right-hand label (default "Command")
     NSString *verb, *altVerb;  // footer labels for ↩ (default "Run Command") and ⌘↩ (default: none)
     int score;                 // rank among root results, higher first: use rfMatch()
@@ -59,6 +61,10 @@ int uiEval(int argc, const char **argv);
                                // view's hint. After uiRefresh() the selection stays at the same position
 }
 @end
+NSData *rfIconPixels(CGImageSourceRef source);   // aspect-fit a borrowed source into a 48px BGRA tile
+NSData *rfFileIconPixels(NSString *path);
+id rfIconImage(NSData *pixels);
+void uiRedraw(void);                            // a visible icon arrived, coalesce redraws
 Cmd *mkCmd(NSString *cid, NSString *title, NSString *sub, NSString *glyph, void (^run)(BOOL alt));
 
 // A View takes over the list, like Search Files does: its own placeholder and rows; esc (or ⌫ on an empty query) leaves it.
@@ -66,6 +72,9 @@ Cmd *mkCmd(NSString *cid, NSString *title, NSString *sub, NSString *glyph, void 
     NSString *title, *placeholder, *hint;   // header above the rows, search box placeholder, footer status text
     NSArray<Cmd *> *(^rows)(NSString *q);   // on every keystroke: the rows for the trimmed query, filtered and in order
     void (^closed)(void);                   // optional: the view went away (esc, hide, another view)
+    void (^back)(void);                     // optional: handle esc within a nested view, then uiPop() at its root
+    NSString *initialQuery;                 // optional initial text for a restored search or editable field
+    BOOL rawQuery;                          // preserve spaces in form fields and command arguments
     BOOL secure;                            // the query is a password: shown, snapshotted and copied only as bullets
     // A text view: with `text` set there are no rows. The list area shows this Markdown (headings, **bold**, *italic*,
     // `code`, fenced code, lists, quotes, tables, links), wrapped; ↑ ↓, page keys and the wheel scroll it, a click opens a

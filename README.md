@@ -1,11 +1,12 @@
 # rayfast
 
-A tiny native macOS launcher: open apps, bind global hotkeys to apps, quick conversions
-(math, units, currency, time zones), script commands, clipboard history, window management, snippets, quicklinks,
-system commands and Ask AI. Raycast-style layout. Objective-C + AppKit, no Swift, no WebKit, no Node.
+A tiny native macOS launcher for apps, global hotkeys, quick conversions (math, units, currency, time zones),
+script commands, clipboard history, window management, snippets, quicklinks, system commands and Ask AI.
+Browse and run Raycast extensions from the built-in store. The launcher uses Objective-C and AppKit.
+Extensions start a separate Node process on demand.
 
 ```
-make            # build/rayfast.app
+make            # build/rayfast.app (requires Xcode command-line tools, Node.js and npm)
 make run        # start it
 make install    # copy to ~/Applications and start at login (LaunchAgent)
 make uninstall
@@ -34,6 +35,7 @@ rows records a global hotkey for it.
 
 | | | |
 |---|---|---|
+| [Raycast extensions](docs/extensions.md) | browse **Raycast Extension Store**, install a plugin and run its commands inside Rayfast | `extensions.m`, `extensions/` |
 | [Script commands](docs/scripts.md) | executables in `~/.config/rayfast/scripts`, in Raycast's Script Commands format | `scripts.m` |
 | [Clipboard history](docs/clipboard.md) | search what you copied, paste it back, pin, delete; text, links, files, images | `clip.m` |
 | [Window management](docs/windows.md) | `left half`, `max`, `next display`…: halves, quarters, thirds, restore | `win.m` |
@@ -72,6 +74,8 @@ those folders are chosen. If something fails you get a notification, and the det
 Exchange rates come from open.er-api.com (fetched by `/usr/bin/curl`, cached 6h in `~/Library/Caches`).
 
 ## Numbers
+
+The [extension benchmark](docs/extensions.md#performance-on-apple-m5) compares an early extension build with the commit before extension support, including active Store memory and the first-use download.
 
 Measured on an M5 MacBook (60 Hz display) with `footprint` (Activity Monitor's "Memory") and QuickKey's
 ScreenCaptureKit benchmark (keypress → first frame where the panel has settled), interleaved runs:
